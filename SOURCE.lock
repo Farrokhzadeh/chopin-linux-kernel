@@ -3,6 +3,7 @@ KERNEL_REPO=https://github.com/ChopinKernels/kernel_xiaomi_chopin_android_S.git
 KERNEL_BRANCH=S
 KERNEL_COMMIT=e42bf4992
 KERNEL_DEFCONFIG=chopin_user_defconfig
+KERNEL_RELEASE=4.14.186-ge42bf4992
 
 TOOLCHAIN_REPO=https://gitlab.com/LeCmnGend/proton-clang.git
 TOOLCHAIN_BRANCH=clang-13

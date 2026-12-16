@@ -32,6 +32,7 @@ make -C "$KERNEL_DIR" O="$OUT_DIR" ARCH=arm64 "$KERNEL_DEFCONFIG"
     --set-str CMDLINE 'systemd.unified_cgroup_hierarchy=0' \
     --enable CMDLINE_EXTEND \
     --disable CMDLINE_FORCE \
+    --set-str LOCALVERSION "-g$KERNEL_COMMIT" \
     --disable LOCALVERSION_AUTO
 
 make -C "$KERNEL_DIR" O="$OUT_DIR" ARCH=arm64 olddefconfig
