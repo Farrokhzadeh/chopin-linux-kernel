@@ -9,7 +9,7 @@ Pro 5G** (`chopin`, MediaTek MT6891/MT6893), aimed at Debian 12 and Docker.
 > top of their work. It does not replace or claim authorship of that source.
 
 The project downloads the pinned upstream source and Proton Clang 13, applies
-one vendor Wi-Fi compatibility patch, enables the required container options,
+vendor Wi-Fi compatibility and charging-policy patches, enables the required container options,
 and produces traceable build artifacts. The large kernel tree and proprietary
 Xiaomi modules are deliberately not redistributed here.
 
@@ -42,7 +42,7 @@ sudo apt-get install -y \
 Build:
 
 ```bash
-git clone https://github.com/YOUR-NAME/kernel_xiaomi_chopin_docker.git
+git clone https://github.com/Farrokhzadeh/kernel_xiaomi_chopin_docker.git
 cd kernel_xiaomi_chopin_docker
 make -j"$(nproc)"
 ```
@@ -148,3 +148,7 @@ licenses and copyright notices.
 Special thanks again to the ChopinKernels maintainers and contributors: this
 work exists because they published the device kernel source.
 
+
+## Charging-policy changes
+
+The charging-policy patch is intended to make charge-only inhibition and input suspension authoritative for QC3 and PD/PPS policy workers. The patch is source-checked against the pinned revision, but must be compiled and validated on hardware before it is considered working. See [Charging policy validation](docs/CHARGING-POLICY.md).
