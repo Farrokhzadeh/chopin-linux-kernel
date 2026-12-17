@@ -1,6 +1,6 @@
 # Charging policy correction
 
-Tracking: [issue #2](https://github.com/Farrokhzadeh/kernel_xiaomi_chopin_docker/issues/2).
+Tracking: [issue #2](https://github.com/Farrokhzadeh/chopin-linux-kernel/issues/2).
 
 The pinned Ares QC3 and PD/PPS policy workers previously enabled the primary
 charger whenever a charge pump stopped, regardless of the manager's charging
@@ -26,6 +26,21 @@ Build on a native x86-64 Linux or WSL2 host, not the phone. See the README
 for dependencies and build commands. For a candidate boot image, preserve
 the existing ramdisk and complete DTB as described in BOOT-IMAGE.md. Retain
 an untouched known-good boot path and do not flash both slots for testing.
+
+## Device validation: 2026-12-17
+
+The [main build](https://github.com/Farrokhzadeh/chopin-linux-kernel/actions/runs/50105309891)
+from wrapper commit `796a22c1a051d2ba0c173a414bcd4111f0e77a76` completed successfully.
+All seven build checksums passed. A MagiskBoot v31.1 repack booted on Chopin
+with release `4.14.186-ge42bf4992`; the new charger permission symbol is
+present, vendor connectivity modules loaded, Docker runs and FUSE is available.
+At the observed 5 V USB hold operating point: FCC 0, both charge pumps inactive,
+main and fuel-gauge battery current 0 mA, power path on, input suspend off,
+external current about 90–93 mA. No repeated old QC3 enable loop was observed.
+No kernel panic or failed systemd service was seen; vendor warnings remain.
+This demonstrates a successful boot and initial 5 V hold, not full QC3/PD
+acceptance. Load transitions, reconnect, charge/resume and fast charging
+remain to be verified.
 
 ## Hardware acceptance
 
