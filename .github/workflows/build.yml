@@ -1,5 +1,6 @@
 name: Build Chopin kernel
 
+# Pushes to main build artifacts; version tags also publish a GitHub Release.
 on:
   workflow_dispatch:
   push:
