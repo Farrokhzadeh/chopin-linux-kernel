@@ -42,8 +42,8 @@ sudo apt-get install -y \
 Build:
 
 ```bash
-git clone https://github.com/Farrokhzadeh/kernel_xiaomi_chopin_docker.git
-cd kernel_xiaomi_chopin_docker
+git clone https://github.com/Farrokhzadeh/chopin-linux-kernel.git
+cd chopin-linux-kernel
 make -j"$(nproc)"
 ```
 
@@ -151,4 +151,4 @@ work exists because they published the device kernel source.
 
 ## Charging-policy changes
 
-The charging-policy patch is intended to make charge-only inhibition and input suspension authoritative for QC3 and PD/PPS policy workers. The patch is source-checked against the pinned revision, but must be compiled and validated on hardware before it is considered working. See [Charging policy validation](docs/CHARGING-POLICY.md).
+The charging-policy patch is intended to make charge-only inhibition and input suspension authoritative for QC3 and PD/PPS policy workers. The main build completed successfully and booted on Chopin on 2026-12-17. Initial 5 V USB hold passed; full QC3/PD/PPS and charging-transition acceptance remains outstanding. See [Charging policy validation](docs/CHARGING-POLICY.md).
