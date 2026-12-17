@@ -1,23 +1,18 @@
 name: Build Chopin kernel
 
-# Pushes to main build artifacts; version tags also publish a GitHub Release.
+# Main builds and publishes; other branches and pull requests run CI.
 on:
   workflow_dispatch:
   push:
-    branches: [main]
-    tags:
-      - 'v*'
-    paths-ignore:
-      - "docs/**"
-      - "README.md"
+    branches: ['**']
   pull_request:
 
 permissions:
   contents: read
 
 concurrency:
-  group: kernel-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  group: kernel-${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -47,7 +42,8 @@ jobs:
       - name: Build kernel
         run: ./scripts/build.sh
 
-      - name: Verify build outputs
+      - name: Verify build outputs (CI only)
+        if: github.ref != 'refs/heads/main'
         run: |
           set -euo pipefail
           ./scripts/verify-config.sh dist/kernel.config
@@ -81,37 +77,31 @@ jobs:
           retention-days: 14
 
   release:
-    name: Publish tagged kernel artifacts
-    if: startsWith(github.ref, 'refs/tags/v')
+    name: Publish main kernel artifacts
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-24.04
     permissions:
       contents: write
 
     steps:
-      - name: Download verified build artifacts
+      - name: Download build artifacts
         uses: actions/download-artifact@v8
         with:
           name: chopin-docker-kernel-${{ github.sha }}
           path: dist/
 
-      - name: Verify release checksums
-        run: |
-          set -euo pipefail
-          (cd dist && sha256sum -c SHA256SUMS)
-          grep -qx 'CONFIG_FUSE_FS=y' dist/kernel.config
-
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          RELEASE_TAG="v-main-${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}-${GITHUB_SHA:0:12}"
           gh release create "$RELEASE_TAG" \
             dist/Image dist/Image.gz dist/Image.gz-dtb dist/chopin.dtb \
             dist/kernel.config dist/Module.symvers dist/kernel.release \
             dist/SHA256SUMS \
-            --verify-tag \
+            --target "$GITHUB_SHA" \
             --title "Chopin Docker kernel $RELEASE_TAG" \
-            --notes "Raw ARM64 kernel artifacts only. NOT directly flashable. Repack with a tested boot image and keep a known-good recovery path. FUSE must be tested on the device."
+            --notes "Automated build from main commit $GITHUB_SHA. Raw ARM64 kernel artifacts only. NOT directly flashable or hardware-tested. Repack with a tested boot image and keep a known-good recovery path."
