@@ -157,6 +157,10 @@ Special thanks again to the ChopinKernels maintainers and contributors: this
 work exists because they published the device kernel source.
 
 
+## Vendor logging
+
+Selected repeated QC3 status messages and successful 5 V mode selections are rate-limited, preserving error and state-transition diagnostics. See [Vendor diagnostic volume](docs/VENDOR-LOGGING.md).
+
 ## Charging-policy changes
 
 The charging-policy patch is intended to make charge-only inhibition and input suspension authoritative for QC3 and PD/PPS policy workers. The main build completed successfully and booted on Chopin on 2026-12-17. Initial 5 V USB hold passed; full QC3/PD/PPS and charging-transition acceptance remains outstanding. See [Charging policy validation](docs/CHARGING-POLICY.md).
