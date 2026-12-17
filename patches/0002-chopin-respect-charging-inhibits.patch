@@ -1,0 +1,277 @@
+diff --git a/drivers/misc/mediatek/include/mt-plat/mtk_charger.h b/drivers/misc/mediatek/include/mt-plat/mtk_charger.h
+index 9000dbf..4b5d8a5 100644
+--- a/drivers/misc/mediatek/include/mt-plat/mtk_charger.h
++++ b/drivers/misc/mediatek/include/mt-plat/mtk_charger.h
+@@ -101,6 +101,7 @@ extern int unregister_charger_manager_notifier(
+ extern int charger_manager_enable_high_voltage_charging(
+ 	struct charger_consumer *consumer,
+ 	bool en);
++extern bool charger_manager_policy_charging_allowed(void);
+ extern int charger_manager_enable_power_path(
+ 	struct charger_consumer *consumer,
+ 	int idx,
+diff --git a/drivers/power/supply/mediatek/charger_ares/mtk_charger.c b/drivers/power/supply/mediatek/charger_ares/mtk_charger.c
+index 52dd7e8..cc76ea8 100644
+--- a/drivers/power/supply/mediatek/charger_ares/mtk_charger.c
++++ b/drivers/power/supply/mediatek/charger_ares/mtk_charger.c
+@@ -323,6 +323,25 @@ int charger_manager_enable_high_voltage_charging(
+ }
+ EXPORT_SYMBOL(charger_manager_enable_high_voltage_charging);
+ 
++/* Direct-charge policy workers must respect manager charging inhibits. */
++bool charger_manager_policy_charging_allowed(void)
++{
++	struct charger_manager *info = READ_ONCE(pinfo);
++
++	if (!info || !READ_ONCE(info->init_done) || is_disable_charger())
++		return false;
++
++	return READ_ONCE(info->can_charging) &&
++		!READ_ONCE(info->cmd_discharging) &&
++		!READ_ONCE(info->is_input_suspend) &&
++		!READ_ONCE(info->safety_timeout) &&
++		!READ_ONCE(info->vbusov_stat) &&
++		!READ_ONCE(info->sc.disable_charger) &&
++		!READ_ONCE(info->chg1_data.disable_charging_count) &&
++		(!info->data.enable_vote || READ_ONCE(info->effective_fcc) > 0);
++}
++EXPORT_SYMBOL_GPL(charger_manager_policy_charging_allowed);
++
+ int charger_manager_enable_power_path(struct charger_consumer *consumer,
+ 	int idx, bool en)
+ {
+@@ -346,6 +365,9 @@ int charger_manager_enable_power_path(struct charger_consumer *consumer,
+ 	}
+ 
+ 	mutex_lock(&info->pp_lock[idx]);
++	/* Charge-only inhibit and input suspension are distinct controls. */
++	if (idx == MAIN_CHARGER && READ_ONCE(info->is_input_suspend))
++		en = false;
+ 	info->enable_pp[idx] = en;
+ 
+ 	if (info->force_disable_pp[idx])
+@@ -944,6 +966,7 @@ static int charger_manager_set_input_current(int data)
+ int charger_manager_set_current_limit(int data, int type)
+ {
+ 	int effective_fcc = CURRENT_MAX;
++	int previous_fcc;
+ 	static int fcc[CHG_MAX] = {CURRENT_MAX, CURRENT_MAX, CURRENT_MAX, CURRENT_MAX, CURRENT_MAX, CURRENT_MAX, CURRENT_MAX};
+ 	union power_supply_propval val = {0,};
+ 	int i = 0, batt_cycle_cnt = 0, rc = 0;
+@@ -1010,13 +1033,16 @@ int charger_manager_set_current_limit(int data, int type)
+ 	for (i = 0; i < CHG_MAX; i++)
+ 		effective_fcc = min(effective_fcc, fcc[i]);
+ 
+-	pinfo->effective_fcc = effective_fcc;
+-	val.intval = pinfo->effective_fcc;
++	previous_fcc = READ_ONCE(pinfo->effective_fcc);
++	WRITE_ONCE(pinfo->effective_fcc, effective_fcc);
++	val.intval = effective_fcc;
+ 
+ 	pr_info("effective_fcc = %d\n", val.intval);
+ 
+ 	power_supply_set_property(pinfo->battery_psy,
+ 			POWER_SUPPLY_PROP_FAST_CHARGE_CURRENT, &val);
++	if ((!previous_fcc) != (!effective_fcc))
++		_wake_up_charger(pinfo);
+ 
+ 	return true;
+ }
+@@ -2629,7 +2655,8 @@ static void charger_check_status(struct charger_manager *info)
+ 		goto stop_charging;
+ 	}
+ 
+-	if (info->cmd_discharging)
++	if (info->cmd_discharging || info->is_input_suspend ||
++	    (info->data.enable_vote && READ_ONCE(info->effective_fcc) == 0))
+ 		charging = false;
+ 	if (info->safety_timeout)
+ 		charging = false;
+@@ -4293,11 +4320,14 @@ static ssize_t mtk_chg_current_cmd_write(struct file *file,
+ 						CHARGER_NOTIFY_STOP_CHARGING);
+ 		} else if (cmd_discharging == 0) {
+ 			info->cmd_discharging = false;
+-			charger_dev_enable(info->chg1_dev, true);
++			/* Let the manager re-evaluate temperature and all other votes. */
++			if (charger_manager_policy_charging_allowed())
++				charger_dev_enable(info->chg1_dev, true);
+ 			charger_manager_notifier(info,
+ 						CHARGER_NOTIFY_START_CHARGING);
+ 		}
+ 
++		_wake_up_charger(info);
+ 		pr_debug("%s current_unlimited=%d, cmd_discharging=%d\n",
+ 			__func__, current_unlimited, cmd_discharging);
+ 		return count;
+diff --git a/drivers/power/supply/mediatek/charger_ares/mtk_chg_type_det.c b/drivers/power/supply/mediatek/charger_ares/mtk_chg_type_det.c
+index 313525c..cc62c80 100644
+--- a/drivers/power/supply/mediatek/charger_ares/mtk_chg_type_det.c
++++ b/drivers/power/supply/mediatek/charger_ares/mtk_chg_type_det.c
+@@ -949,9 +949,13 @@ static void set_cool_mode(struct mt_charger *mtk_chg, const int en)
+ 		pr_err("%s: enable cool mode\n", __func__);
+ 	}
+ 
+-	charger_dev_set_charging_current(mtk_chg->chg1_dev, mt6360_fcc);
+-	charger_dev_enable(mtk_chg->chg1_dev, en);
++	/* Publish the vote before touching the primary charger. Enabling
++	 * cool mode means inhibit, never enable, battery charging.
++	 */
+ 	charger_manager_set_current_limit(bq_fcc, COOL_MODE_FCC);
++	charger_dev_set_charging_current(mtk_chg->chg1_dev, mt6360_fcc);
++	if (en)
++		charger_dev_enable(mtk_chg->chg1_dev, false);
+ 
+ 	return;
+ }
+diff --git a/drivers/power/supply/ti_ares/cp_qc30.c b/drivers/power/supply/ti_ares/cp_qc30.c
+index fde07db..85a07f8 100644
+--- a/drivers/power/supply/ti_ares/cp_qc30.c
++++ b/drivers/power/supply/ti_ares/cp_qc30.c
+@@ -491,6 +491,9 @@ static int cp_enable_fc(bool enable)
+ 	if (!chg_consumer)
+ 		chg_consumer = charger_manager_get_by_name(p_chip->dev, "charger_port1");
+ 
++	if (enable && !charger_manager_policy_charging_allowed())
++		return -EPERM;
++
+ 	if ((enable) && (chg_consumer)) {
+ 		pr_debug("before set cp_en status, set powerpath_en status to %d\n", !enable);
+ 		charger_manager_enable_power_path(chg_consumer, MAIN_CHARGER, !enable);
+@@ -498,7 +501,8 @@ static int cp_enable_fc(bool enable)
+ 
+ 	ret = charger_dev_enable(ch3_dev, enable);
+ 	if ((!ret) && (ch_dev)) {
+-		charger_dev_enable(ch_dev, !enable);
++		charger_dev_enable(ch_dev, !enable &&
++			charger_manager_policy_charging_allowed());
+ 		if (!enable) {
+ 			charger_dev_set_input_current(ch_dev, 3000000);
+ 		}
+@@ -590,8 +594,10 @@ static int cp_check_fc_enabled(struct cp_qc30_data *chip)
+ 		pr_debug("cp en_status:%d.\n", pm_state.bq2597x.charge_enabled);
+ 		// bq is disabled, then open 6360
+ 		if ((pm_state.bq2597x.charge_enabled == 0) && (ch_dev) && (chg_consumer)) {
+-			charger_dev_enable(ch_dev, !pm_state.bq2597x.charge_enabled);
+-			charger_manager_enable_power_path(chg_consumer, MAIN_CHARGER, !pm_state.bq2597x.charge_enabled);
++			charger_dev_enable(ch_dev,
++				charger_manager_policy_charging_allowed());
++			charger_manager_enable_power_path(chg_consumer, MAIN_CHARGER,
++				!charger_manager_is_input_suspend());
+ 			charger_dev_set_input_current(ch_dev, 3000000);
+ 		}
+ 	}
+@@ -946,6 +952,15 @@ void cp_statemachine(struct cp_qc30_data *chip)
+ 	}
+ 
+ 	effective_fcc_val = cp_get_effective_fcc_val(pm_state);
++	/* Leave pump entry/tuning via the existing switch-charge exit path.
++	 * Never override the original disconnect or fault-stop states.
++	 */
++	if (!charger_manager_policy_charging_allowed() &&
++	    pm_state.state != CP_STATE_DISCONNECT &&
++	    pm_state.state != CP_STATE_ENTRY &&
++	    pm_state.state != CP_STATE_STOP_CHARGE &&
++	    pm_state.state != CP_STATE_SW_ENTRY)
++		cp_move_state(CP_STATE_SW_ENTRY);
+ 	pr_debug("cp_statemachine:%s\n", pm_state_str[pm_state.state]);
+ 	switch (pm_state.state) {
+ 	case CP_STATE_DISCONNECT:
+@@ -985,7 +1000,10 @@ void cp_statemachine(struct cp_qc30_data *chip)
+ 			pr_err("vbus_volt:%d\n", pm_state.bq2597x.vbus_volt);
+ 			cp_reset_vbus_volt();
+ 			msleep(100);
+-			if (effective_fcc_val < START_DRIECT_CHARGE_FCC_MIN_THR) {
++			if (!charger_manager_policy_charging_allowed()) {
++				cp_set_bq_charge_done(true);
++				pr_info("manager charging inhibit, waiting...\n");
++			} else if (effective_fcc_val < START_DRIECT_CHARGE_FCC_MIN_THR) {
+ 				cp_set_bq_charge_done(true);
+ 				pr_info("effective fcc is below start dc threshold, waiting...\n");
+ 			} else if (thermal_level >= MAX_THERMAL_LEVEL
+@@ -1018,7 +1036,8 @@ void cp_statemachine(struct cp_qc30_data *chip)
+ 			cp_check_fc_enabled(chip);
+ 		}
+ 
+-		if (!pm_state.bq2597x.charge_enabled && effective_fcc_val)
++		if (!pm_state.bq2597x.charge_enabled && effective_fcc_val &&
++		    charger_manager_policy_charging_allowed())
+ 			cp_move_state(CP_STATE_SW_ENTRY_2);
+ 		else
+ 			cp_set_bq_charge_done(true);
+diff --git a/drivers/power/supply/ti_ares/pd_policy_manager.c b/drivers/power/supply/ti_ares/pd_policy_manager.c
+index 0e84c0d..22336cd 100644
+--- a/drivers/power/supply/ti_ares/pd_policy_manager.c
++++ b/drivers/power/supply/ti_ares/pd_policy_manager.c
+@@ -684,6 +684,9 @@ static int usbpd_pm_enable_cp(struct usbpd_pm *pdpm, bool enable)
+ 	if (!pdpm->chg_consumer)
+ 		pdpm->chg_consumer = charger_manager_get_by_name(pdpm->dev, "charger_port1");
+ 
++	if (enable && !charger_manager_policy_charging_allowed())
++		return -EPERM;
++
+ 	if ((enable) && (pdpm->chg_consumer)) {
+ 		pr_info("%s before enable cp, should disable pmic power path.\n", __func__);
+ 		charger_manager_enable_power_path(pdpm->chg_consumer, MAIN_CHARGER, !enable);
+@@ -705,7 +708,8 @@ static int usbpd_pm_enable_cp(struct usbpd_pm *pdpm, bool enable)
+ 
+ 	ret = charger_dev_enable(chg_dev, enable);
+ 	if (!ret && pdpm->ch1_dev) {
+-		charger_dev_enable(pdpm->ch1_dev, !enable);
++		charger_dev_enable(pdpm->ch1_dev, !enable &&
++			charger_manager_policy_charging_allowed());
+ 		if (!enable)
+ 			charger_dev_set_input_current(pdpm->ch1_dev, 3000000);
+ 	}
+@@ -730,7 +734,9 @@ static int usbpd_pm_enable_cp_sec(struct usbpd_pm *pdpm, bool enable)
+ 		chg_sec_dev = pdpm->ch3_dev;
+ 
+ 	pr_debug("%s enable = %d.\n", __func__, enable);
+-	charger_dev_enable(chg_sec_dev, enable);
++	if (enable && !charger_manager_policy_charging_allowed())
++		return -EPERM;
++	ret = charger_dev_enable(chg_sec_dev, enable);
+ 
+ 	return ret;
+ }
+@@ -759,8 +765,10 @@ static int usbpd_pm_check_cp_enabled(struct usbpd_pm *pdpm)
+ 	if (!ret) {
+ 		pdpm->cp.charge_enabled = !!enable;
+ 		if (pdpm->cp.charge_enabled == 0 && pdpm->ch1_dev && pdpm->chg_consumer) {
+-			charger_dev_enable(pdpm->ch1_dev, !pdpm->cp.charge_enabled);
+-			charger_manager_enable_power_path(pdpm->chg_consumer, MAIN_CHARGER, !pdpm->cp.charge_enabled);
++			charger_dev_enable(pdpm->ch1_dev,
++				charger_manager_policy_charging_allowed());
++			charger_manager_enable_power_path(pdpm->chg_consumer, MAIN_CHARGER,
++				!charger_manager_is_input_suspend());
+ 			charger_dev_set_input_current(pdpm->ch1_dev, 3000000);
+ 		}
+ 	}
+@@ -1279,6 +1287,17 @@ static int usbpd_pm_sm(struct usbpd_pm *pdpm)
+ 	if (!pdpm->ch1_dev)
+ 		pdpm->ch1_dev = get_charger_by_name("primary_chg");
+ 
++	/* Abort an in-progress PPS entry/tune through the existing exit path.
++	 * Keep polling ENTRY so a later removal of the inhibit can recover.
++	 */
++	if (!charger_manager_policy_charging_allowed() &&
++	    pdpm->state != PD_PM_STATE_ENTRY &&
++	    pdpm->state != PD_PM_STATE_FC2_EXIT) {
++		stop_sw = true;
++		recover = true;
++		usbpd_pm_move_state(pdpm, PD_PM_STATE_FC2_EXIT);
++	}
++
+ 	switch (pdpm->state) {
+ 	case PD_PM_STATE_ENTRY:
+ 		stop_sw = false;
+@@ -1292,6 +1311,10 @@ static int usbpd_pm_sm(struct usbpd_pm *pdpm)
+ 		//usbpd_set_new_fcc_voter(pdpm); // update new fcc from bms charge current
+ 
+ 		effective_fcc_val = usbpd_get_effective_fcc_val(pdpm);
++		if (!charger_manager_policy_charging_allowed()) {
++			pd_set_bq_charge_done(pdpm, true);
++			break;
++		}
+ 
+ 		if (effective_fcc_val > 0) {
+ 			curr_fcc_lmt = min(pm_config.bat_curr_lp_lmt, effective_fcc_val);

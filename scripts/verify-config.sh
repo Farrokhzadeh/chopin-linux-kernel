@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 set -Eeuo pipefail
+source "$(dirname "$0")/lib.sh"
 
 config="${1:-}"
 [[ -f "$config" ]] || {
@@ -13,7 +14,7 @@ required_y=(
     NETFILTER_XT_MATCH_ADDRTYPE IP6_NF_NAT IP6_NF_TARGET_MASQUERADE
     IP_VS IP_VS_NFCT IP_VS_PROTO_TCP IP_VS_PROTO_UDP IP_VS_RR
     NETFILTER_XT_MATCH_IPVS CGROUP_PIDS CFS_BANDWIDTH BLK_CGROUP
-    BLK_DEV_THROTTLING CGROUP_PERF OVERLAY_FS F2FS_FS BLK_DEV_DM
+    BLK_DEV_THROTTLING CGROUP_PERF FUSE_FS OVERLAY_FS F2FS_FS BLK_DEV_DM
     DM_CRYPT DM_VERITY
 )
 
@@ -31,6 +32,15 @@ grep -qx 'CONFIG_CMDLINE="systemd.unified_cgroup_hierarchy=0"' "$config" || {
 }
 grep -qx 'CONFIG_CMDLINE_EXTEND=y' "$config" || {
     printf 'missing: CONFIG_CMDLINE_EXTEND=y\n' >&2
+    failed=1
+}
+
+grep -Fqx "CONFIG_LOCALVERSION=\"-g$KERNEL_COMMIT\"" "$config" || {
+    printf 'missing: pinned local version suffix\n' >&2
+    failed=1
+}
+grep -qx '# CONFIG_LOCALVERSION_AUTO is not set' "$config" || {
+    printf 'automatic local version must be disabled\n' >&2
     failed=1
 }
 
