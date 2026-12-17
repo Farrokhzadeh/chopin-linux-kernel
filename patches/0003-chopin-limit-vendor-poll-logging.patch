@@ -1,0 +1,160 @@
+diff --git a/drivers/power/supply/mediatek/charger_ares/xmusb350.c b/drivers/power/supply/mediatek/charger_ares/xmusb350.c
+index ca9e9ef..2d31f2e 100644
+--- a/drivers/power/supply/mediatek/charger_ares/xmusb350.c
++++ b/drivers/power/supply/mediatek/charger_ares/xmusb350.c
+@@ -16,6 +16,7 @@
+ #include <linux/debugfs.h>
+ #include <linux/errno.h>
+ #include <linux/module.h>
++#include <linux/ratelimit.h>
+ #include <linux/interrupt.h>
+ #include <linux/slab.h>
+ #include <linux/power_supply.h>
+@@ -50,6 +51,12 @@
+ #define xm35_dbg	pr_err//pr_debug
+ #define xm35_err	pr_err
+ #define xm35_log	pr_err
++/* Only the repeatedly successful 5 V mode selection is rate limited. */
++#define xm35_poll_info(fmt, ...) do { \
++	static DEFINE_RATELIMIT_STATE(_rs, 60 * HZ, 1); \
++	if (__ratelimit(&_rs)) \
++		pr_info(fmt, ##__VA_ARGS__); \
++} while (0)
+ 
+ #define INJOINIC_VID		0x49333530
+ #define WELTREND_VID		0x584d3335
+@@ -549,6 +556,9 @@ static int xmusb350_qc_mode_select(struct xmusb350_charger *chip, u8 mode)
+ 
+ 	if (ret)
+ 		xm35_err("%s: select qc mode[%d] failed!\n", __func__, mode);
++	else if (mode == XMUSB350_MODE_QC20_V5 ||
++		 mode == XMUSB350_MODE_QC30_V5)
++		xm35_poll_info("%s: select qc mode[%d] success!\n", __func__, mode);
+ 	else
+ 		xm35_dbg("%s: select qc mode[%d] success!\n", __func__, mode);
+ 
+@@ -1279,6 +1289,9 @@ static int xmusb350_mode_select(struct charger_device *chg_dev, u8 mode)
+ 	ret = xmusb350_qc_mode_select(chip, mode);
+ 	if (ret)
+ 		xm35_err("%s: select qc mode[%d] failed!\n", __func__, mode);
++	else if (mode == XMUSB350_MODE_QC20_V5 ||
++		 mode == XMUSB350_MODE_QC30_V5)
++		xm35_poll_info("%s: select qc mode[%d] success!\n", __func__, mode);
+ 	else
+ 		xm35_dbg("%s: select qc mode[%d] success!\n", __func__, mode);
+ 
+diff --git a/drivers/power/supply/ti_ares/cp_qc30.c b/drivers/power/supply/ti_ares/cp_qc30.c
+index 85a07f8..5712dcc 100644
+--- a/drivers/power/supply/ti_ares/cp_qc30.c
++++ b/drivers/power/supply/ti_ares/cp_qc30.c
+@@ -43,6 +43,7 @@
+ #include <linux/device.h>
+ #include <linux/init.h>
+ #include <linux/kernel.h>
++#include <linux/ratelimit.h>
+ #include <linux/wait.h>
+ #include <linux/types.h>
+ #include <linux/of.h>
+@@ -58,6 +59,14 @@
+ 
+ #include "cp_qc30.h"
+ #define pr_debug pr_err
++/* The stock worker polls continuously; keep routine telemetry periodic.
++ * Real errors and explicit state-transition messages remain unchanged.
++ */
++#define qc3_poll_info(fmt, ...) do { \
++	static DEFINE_RATELIMIT_STATE(_rs, 60 * HZ, 1); \
++	if (__ratelimit(&_rs)) \
++		pr_info(fmt, ##__VA_ARGS__); \
++} while (0)
+ #define BATT_MAX_CHG_VOLT		4450
+ #define BATT_FAST_CHG_CURR		5400
+ #define	BUS_OVP_THRESHOLD		12000
+@@ -404,15 +413,15 @@ static void cp_update_fc_status(void)
+ {
+ 	int ret, alarm_status, fault_status, vbus_error_status, reg_status;
+ 
+-	pr_debug("%s enter.\n", __func__);
++	qc3_poll_info("%s enter.\n", __func__);
+ 
+ 	if (!ch3_dev)
+ 		ch3_dev = get_charger_by_name("tertiary_chg");
+ 
+ 	charger_dev_get_vbat(ch3_dev, &pm_state.bq2597x.vbat_volt);
+ 	charger_dev_get_ibat(ch3_dev, &pm_state.bq2597x.ibat_curr);
+-	pr_debug("%s pm_state.bq2597x.ibat_curr form bq is %d.\n", __func__, pm_state.bq2597x.ibat_curr);
+-	pr_debug("%s pm_state.bq2597x.vbat_volt form bq is %d.\n", __func__, pm_state.bq2597x.vbat_volt);
++	qc3_poll_info("%s pm_state.bq2597x.ibat_curr form bq is %d.\n", __func__, pm_state.bq2597x.ibat_curr);
++	qc3_poll_info("%s pm_state.bq2597x.vbat_volt form bq is %d.\n", __func__, pm_state.bq2597x.vbat_volt);
+ 	charger_dev_get_vbus(ch3_dev, &pm_state.bq2597x.vbus_volt);
+ 	charger_dev_get_ibus(ch3_dev, &pm_state.bq2597x.ibus_curr);
+ 	charger_dev_get_bus_temp(ch3_dev, &pm_state.bq2597x.bus_temp);
+@@ -428,8 +437,8 @@ static void cp_update_fc_status(void)
+ 		pm_state.bq2597x.ibat_curr = pm_state.ibat_now;
+ 		//pm_state.bq2597x.vbat_volt = pm_state.vbat_cell_now;
+ 	}
+-	pr_debug("%s pm_state.bq2597x.ibat_curr form bms is %d.\n", __func__, pm_state.bq2597x.ibat_curr);
+-	pr_debug("%s pm_state.bq2597x.vbat_volt form bms is %d.\n", __func__, pm_state.vbat_cell_now);
++	qc3_poll_info("%s pm_state.bq2597x.ibat_curr form bms is %d.\n", __func__, pm_state.bq2597x.ibat_curr);
++	qc3_poll_info("%s pm_state.bq2597x.vbat_volt form bms is %d.\n", __func__, pm_state.vbat_cell_now);
+ 
+ 	charger_dev_is_enabled(ch3_dev, &pm_state.bq2597x.charge_enabled);
+ 	ret = charger_dev_get_alarm_status(ch3_dev, &alarm_status);
+@@ -464,16 +473,16 @@ static void cp_update_fc_status(void)
+ 		pm_state.bq2597x.vbat_reg = !!(reg_status & VBAT_REG_STATUS_MASK);
+ 		pm_state.bq2597x.ibat_reg = !!(reg_status & IBAT_REG_STATUS_MASK);
+ 	}
+-	pr_debug("%s pm_state.bq2597x.vbat_volt is %d.\n", __func__, pm_state.bq2597x.vbat_volt);
++	qc3_poll_info("%s pm_state.bq2597x.vbat_volt is %d.\n", __func__, pm_state.bq2597x.vbat_volt);
+ 	pr_debug("%s pm_state.bq2597x.vbus_volt is %d, err_hi_lo is %d.\n", __func__, pm_state.bq2597x.vbus_volt, pm_state.bq2597x.bus_error_status);
+-	pr_debug("%s pm_state.bq2597x.ibus_curr is %d.\n", __func__, pm_state.bq2597x.ibus_curr);
+-	pr_debug("%s pm_state.bq2597x.bus_temp is %d.\n", __func__, pm_state.bq2597x.bus_temp);
+-	pr_debug("%s pm_state.bq2597x.bat_temp is %d.\n", __func__, pm_state.bq2597x.bat_temp);
+-	pr_debug("%s pm_state.bq2597x.die_temp is %d.\n", __func__, pm_state.bq2597x.die_temp);
+-	pr_debug("%s pm_state.bq2597x.batt_pres is %d.\n", __func__, pm_state.bq2597x.batt_pres);
+-	pr_debug("%s pm_state.bq2597x.vbus_pres is %d.\n", __func__, pm_state.bq2597x.vbus_pres);
+-	pr_debug("%s pm_state.bq2597x.charge_enabled is %d.\n", __func__, pm_state.bq2597x.charge_enabled);
+-	pr_debug("%s pm_state.bq2597x.charge_mode is %d.\n", __func__, pm_state.bq2597x.charge_mode);
++	qc3_poll_info("%s pm_state.bq2597x.ibus_curr is %d.\n", __func__, pm_state.bq2597x.ibus_curr);
++	qc3_poll_info("%s pm_state.bq2597x.bus_temp is %d.\n", __func__, pm_state.bq2597x.bus_temp);
++	qc3_poll_info("%s pm_state.bq2597x.bat_temp is %d.\n", __func__, pm_state.bq2597x.bat_temp);
++	qc3_poll_info("%s pm_state.bq2597x.die_temp is %d.\n", __func__, pm_state.bq2597x.die_temp);
++	qc3_poll_info("%s pm_state.bq2597x.batt_pres is %d.\n", __func__, pm_state.bq2597x.batt_pres);
++	qc3_poll_info("%s pm_state.bq2597x.vbus_pres is %d.\n", __func__, pm_state.bq2597x.vbus_pres);
++	qc3_poll_info("%s pm_state.bq2597x.charge_enabled is %d.\n", __func__, pm_state.bq2597x.charge_enabled);
++	qc3_poll_info("%s pm_state.bq2597x.charge_mode is %d.\n", __func__, pm_state.bq2597x.charge_mode);
+ 	//charger_manager_get_ibus(&ibus);
+ 	//pr_debug("%s 6360 ibus is %d.\n", __func__, ibus);
+ }
+@@ -663,19 +672,19 @@ static int cp_reset_vbus_volt(void)
+ 			POWER_SUPPLY_PROP_VOLTAGE_NOW, &val);
+ 	if (!ret)
+ 		voltage = val.intval;
+-	pr_debug("%s: vbus is %d!\n", __func__, voltage);
++	qc3_poll_info("%s: vbus is %d!\n", __func__, voltage);
+ 
+ 	if (pm_state.usb_type == POWER_SUPPLY_TYPE_USB_HVDCP_3) {
+ 		ret = charger_dev_mode_select(ch2_dev, XMUSB350_MODE_QC20_V5);
+ 		if (ret) {
+ 			pr_err("%s: mode select qc2 5V failed.\n", __func__);
+ 		} else {
+-			pr_debug("%s: enter qc20 5V mode!\n", __func__);
++			qc3_poll_info("%s: enter qc20 5V mode!\n", __func__);
+ 			for (i = 0; i < 30; i++) {
+ 				mdelay(200);
+ 				ret = power_supply_get_property(u_psy,
+ 						POWER_SUPPLY_PROP_VOLTAGE_NOW, &val);
+-				pr_debug("%s: usb voltage is [%d]!\n", __func__, val.intval);
++				qc3_poll_info("%s: usb voltage is [%d]!\n", __func__, val.intval);
+ 				if (val.intval < 5300)
+ 					break;
+ 			}
+@@ -685,7 +694,7 @@ static int cp_reset_vbus_volt(void)
+ 				if (ret)
+ 					pr_err("%s: mode select qc3 5V failed.\n", __func__);
+ 				else
+-					pr_debug("%s: enter qc30 5V mode!\n", __func__);
++					qc3_poll_info("%s: enter qc30 5V mode!\n", __func__);
+ 			}
+ 		}
+ 	} else if (pm_state.usb_type == POWER_SUPPLY_TYPE_USB_HVDCP_3_PLUS) {
