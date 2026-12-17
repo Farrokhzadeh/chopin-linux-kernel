@@ -21,6 +21,10 @@ build_args=(
     AS="$TOOLCHAIN_DIR/bin/llvm-as"
 )
 
+actual_release="$(make -s "${build_args[@]}" kernelrelease)"
+[[ "$actual_release" == "$KERNEL_RELEASE" ]] || \
+    die "kernel release is $actual_release; expected $KERNEL_RELEASE"
+
 # Do not prepend the old toolchain to PATH: its host ld cannot read modern
 # glibc RELR sections. Explicit target-tool paths keep HOSTCC on the host.
 set -o pipefail
@@ -35,10 +39,12 @@ cp -a "$OUT_DIR/.config" "$DIST_DIR/kernel.config"
 cp -a "$OUT_DIR/Module.symvers" "$DIST_DIR/Module.symvers"
 
 make -s "${build_args[@]}" kernelrelease > "$DIST_DIR/kernel.release"
+[[ "$(cat "$DIST_DIR/kernel.release")" == "$KERNEL_RELEASE" ]] || \
+    die "built kernel release differs from $KERNEL_RELEASE"
 (
     cd "$DIST_DIR"
     sha256sum Image Image.gz Image.gz-dtb chopin.dtb kernel.config \
-        Module.symvers > SHA256SUMS
+        Module.symvers kernel.release > SHA256SUMS
 )
 
 printf 'Build complete: %s\n' "$DIST_DIR"

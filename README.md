@@ -9,7 +9,7 @@ Pro 5G** (`chopin`, MediaTek MT6891/MT6893), aimed at Debian 12 and Docker.
 > top of their work. It does not replace or claim authorship of that source.
 
 The project downloads the pinned upstream source and Proton Clang 13, applies
-one vendor Wi-Fi compatibility patch, enables the required container options,
+vendor Wi-Fi compatibility and charging-policy patches, enables the required container options,
 and produces traceable build artifacts. The large kernel tree and proprietary
 Xiaomi modules are deliberately not redistributed here.
 
@@ -18,6 +18,7 @@ Xiaomi modules are deliberately not redistributed here.
 - Kernel release `4.14.186-ge42bf4992`
 - Docker's generally necessary kernel options
 - OverlayFS on an F2FS Debian root filesystem
+- built-in FUSE filesystem support for userspace mounts (including MEGAcmd)
 - IPv4/IPv6 NAT, bridge netfilter and basic IPVS support
 - cgroup device, pids, CPU bandwidth, block I/O and perf controllers
 - legacy cgroup v1 boot mode for Linux 4.14 compatibility
@@ -41,7 +42,7 @@ sudo apt-get install -y \
 Build:
 
 ```bash
-git clone https://github.com/YOUR-NAME/kernel_xiaomi_chopin_docker.git
+git clone https://github.com/Farrokhzadeh/kernel_xiaomi_chopin_docker.git
 cd kernel_xiaomi_chopin_docker
 make -j"$(nproc)"
 ```
@@ -102,6 +103,14 @@ The Wi-Fi patch restores two Xiaomi/MediaTek private exports used by the vendor
 modules. Its layout and cost are documented in
 [Wi-Fi compatibility](docs/WIFI-COMPATIBILITY.md).
 
+## MEGA FUSE mounts
+
+`CONFIG_FUSE_FS=y` is included and enforced by the build configuration checker.
+This enables the kernel side of FUSE; a working `/dev/fuse`, userspace FUSE
+support and mount permissions are still needed. See
+[MEGA FUSE setup and verification](docs/MEGA-FUSE.md). The GitHub Actions
+runner cannot validate mount permissions on a real phone.
+
 ## Verify a running phone
 
 ```bash
@@ -139,3 +148,7 @@ licenses and copyright notices.
 Special thanks again to the ChopinKernels maintainers and contributors: this
 work exists because they published the device kernel source.
 
+
+## Charging-policy changes
+
+The charging-policy patch is intended to make charge-only inhibition and input suspension authoritative for QC3 and PD/PPS policy workers. The patch is source-checked against the pinned revision, but must be compiled and validated on hardware before it is considered working. See [Charging policy validation](docs/CHARGING-POLICY.md).
