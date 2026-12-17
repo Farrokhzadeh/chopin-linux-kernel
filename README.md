@@ -76,10 +76,18 @@ CI artifacts are **not directly flashable boot images**. The tested Debian boot
 image uses Android boot header v2 with a separate full DTB and a custom
 ramdisk. See [Boot image packaging](docs/BOOT-IMAGE.md).
 
-## CI
+## CI/CD
 
-GitHub Actions builds on pushes, pull requests and manual runs. Download the
-result from the workflow's **Artifacts** section.
+GitHub Actions runs on every branch push (including merges to `main`), pull
+request and manual run. Non-main branches and pull requests build and verify
+outputs; they upload temporary Actions artifacts but do not publish releases.
+
+On `main`, the workflow builds and automatically publishes the raw kernel
+artifacts and SHA256SUMS to [GitHub Releases](https://github.com/Farrokhzadeh/chopin-linux-kernel/releases)
+without a separate CI verification step. Each build attempt gets its own
+`v-main-<run>.<attempt>-<commit>` tag. No manual tag is needed. The build's
+required configuration and kernel ABI safeguards remain in the build scripts.
+Releases are not hardware-tested boot images.
 
 GitLab can build this project too. `.gitlab-ci.yml` uses an Ubuntu 24.04
 container and publishes `dist/` for 14 days. A shared runner needs roughly
