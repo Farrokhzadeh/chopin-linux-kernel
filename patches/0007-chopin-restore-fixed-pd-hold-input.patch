@@ -1,0 +1,392 @@
+diff --git a/drivers/power/supply/mediatek/charger_ares/mtk_charger.c b/drivers/power/supply/mediatek/charger_ares/mtk_charger.c
+index 7e303c4..a20721c 100644
+--- a/drivers/power/supply/mediatek/charger_ares/mtk_charger.c
++++ b/drivers/power/supply/mediatek/charger_ares/mtk_charger.c
+@@ -30,6 +30,7 @@
+  * Wy Chuang
+  *
+  */
++#include <linux/atomic.h>
+ #include <linux/init.h>		/* For init/exit macros */
+ #include <linux/module.h>	/* For MODULE_ marcros  */
+ #include <linux/fs.h>
+@@ -73,11 +74,13 @@
+ 
+ #include "mtk_charger_intf.h"
+ #include "mtk_charger_init.h"
++#include "mtk_intf.h"
+ 
+ #include <linux/power/mtk_charger_intf_mi.h>
+ 
+ /* PD */
+ #include <tcpm.h>
++#include <tcpci_core.h>
+ 
+ #define TAPER_STEP_MA 100000
+ #define TAPER_STEP_MA_TN1_TO_T0 10000
+@@ -949,6 +952,8 @@ int charger_manager_get_prop_system_temp_level_max(void)
+ static bool charger_online;
+ static bool cool_only_zero_fcc;
+ static bool hold_input_active;
++static bool hold_input_pd;
++static atomic_t hold_pd_epoch = ATOMIC_INIT(0);
+ static bool qc_hold_ready;
+ 
+ /* The QC worker owns the distinction between a safe 5 V fallback and
+@@ -2626,16 +2631,46 @@ static bool hold_pump_off(const char *name, bool required)
+ 	return !ret && !enabled;
+ }
+ 
++/* Query the explicit negotiated contract, not an advertised PDO or USB type. */
++static int hold_fixed_pd_current(struct charger_manager *info)
++{
++	struct tcpc_device *tcpc;
++	int mv, ma, ret;
++
++	if (READ_ONCE(info->pd_type) != MTK_PD_CONNECT_PE_READY_SNK &&
++	    READ_ONCE(info->pd_type) != MTK_PD_CONNECT_PE_READY_SNK_PD30)
++		return -EINVAL;
++	tcpc = tcpc_dev_get_by_name("type_c_port0");
++	if (!tcpc)
++		return -EINVAL;
++	ret = tcpm_inquire_pd_contract(tcpc, &mv, &ma);
++	put_device(&tcpc->dev);
++	if (ret || mv != 5000 || ma <= 0 || ma > 5000)
++		return -EINVAL;
++	return ma * 1000;
++}
++
+ static void charger_update_hold_input(struct charger_manager *info, bool healthy)
+ {
+ 	struct charger_data *pdata = &info->chg1_data;
+ 	union power_supply_propval val = {0,};
+-	bool enabled, qc;
++	bool enabled, qc, pd;
++	static int last_pd_epoch;
++	int epoch = atomic_read(&hold_pd_epoch), pd_current = 0;
+ 	static const char *last_reason;
+ 	const char *reason = "manager eligibility";
+ 	u32 limit, min_input, programmed;
+ 	int vbus;
+ 
++	/* A detach or hard reset invalidates ownership, even if the
++	 * charger thread did not observe a complete physical unplug.
++	 */
++	if (epoch != last_pd_epoch) {
++		last_pd_epoch = epoch;
++		if (hold_input_active && hold_input_pd)
++			goto inactive;
++	}
++
+ 	if (!healthy || is_disable_charger() ||
+ 	    !READ_ONCE(info->cmd_discharging) ||
+ 	    READ_ONCE(info->is_input_suspend) ||
+@@ -2647,7 +2682,6 @@ static void charger_update_hold_input(struct charger_manager *info, bool healthy
+ 	    info->temp_level != 0 ||
+ 	    info->system_temp_level != 0 ||
+ 	    info->chr_type != STANDARD_CHARGER ||
+-	    charger_manager_pd_is_online() ||
+ 	    mtk_pe_get_is_connect(info) || mtk_pe20_get_is_connect(info) ||
+ 	    !info->main_psy || !info->usb_psy || !info->battery_psy)
+ 		goto inactive;
+@@ -2662,11 +2696,21 @@ static void charger_update_hold_input(struct charger_manager *info, bool healthy
+ 	if (power_supply_get_property(info->usb_psy,
+ 			POWER_SUPPLY_PROP_REAL_TYPE, &val))
+ 		goto inactive;
++	pd = val.intval == POWER_SUPPLY_TYPE_USB_PD;
+ 	qc = val.intval == POWER_SUPPLY_TYPE_USB_HVDCP_3 ||
+ 	     val.intval == POWER_SUPPLY_TYPE_USB_HVDCP_3_PLUS;
+-	if (!qc && (val.intval != POWER_SUPPLY_TYPE_USB_DCP ||
+-		    !info->dcp_confirmed))
++	if (pd != !!charger_manager_pd_is_online() ||
++	    (!pd && !qc && (val.intval != POWER_SUPPLY_TYPE_USB_DCP ||
++	    !info->dcp_confirmed)))
+ 		goto inactive;
++	if (hold_input_active && hold_input_pd != pd)
++		goto inactive;
++	if (pd) {
++		reason = "no explicit fixed 5 V PD contract";
++		pd_current = hold_fixed_pd_current(info);
++		if (pd_current <= 0)
++			goto inactive;
++	}
+ 	reason = "QC worker not safe for hold";
+ 	if (qc && !READ_ONCE(qc_hold_ready))
+ 		goto inactive;
+@@ -2687,11 +2731,21 @@ static void charger_update_hold_input(struct charger_manager *info, bool healthy
+ 	reason = "thermal or AICL ceiling";
+ 	if (power_supply_get_property(info->battery_psy,
+ 			POWER_SUPPLY_PROP_THERMAL_INPUT_CURRENT, &val) ||
+-	    val.intval <= 0 || !info->thermal_mitigation_dcp ||
+-	    info->thermal_mitigation_dcp[0] <= 0)
++	    val.intval <= 0)
+ 		goto inactive;
+-	limit = min_t(u32, 500000, info->data.ac_charger_input_current);
+-	limit = min_t(u32, limit, info->thermal_mitigation_dcp[0]);
++	if (pd) {
++		/* Keep the initial fixed-PD hold ceiling at 1.5 A; the
++		 * actual contract and board limit can only lower it.
++		 */
++		limit = min_t(u32, 1500000, pd_current);
++		limit = min_t(u32, limit, info->data.pd_charger_current);
++	} else {
++		if (!info->thermal_mitigation_dcp ||
++		    info->thermal_mitigation_dcp[0] <= 0)
++			goto inactive;
++		limit = min_t(u32, 500000, info->data.ac_charger_input_current);
++		limit = min_t(u32, limit, info->thermal_mitigation_dcp[0]);
++	}
+ 	limit = min_t(u32, limit, val.intval);
+ 	if (pdata->thermal_input_current_limit < -1 ||
+ 	    pdata->input_current_limit_by_aicl < -1)
+@@ -2707,8 +2761,12 @@ static void charger_update_hold_input(struct charger_manager *info, bool healthy
+ 		goto inactive;
+ 
+ 	reason = "power-path permission or changed policy";
++	if (pd && hold_fixed_pd_current(info) != pd_current)
++		goto inactive;
+ 	mutex_lock(&info->pp_lock[MAIN_CHARGER]);
+ 	if ((qc && !READ_ONCE(qc_hold_ready)) ||
++	    (pd && (epoch != atomic_read(&hold_pd_epoch) ||
++	    !charger_manager_pd_is_online())) ||
+ 	    READ_ONCE(info->is_input_suspend) ||
+ 	    !READ_ONCE(info->cmd_discharging) ||
+ 	    !READ_ONCE(cool_only_zero_fcc) ||
+@@ -2732,24 +2790,26 @@ static void charger_update_hold_input(struct charger_manager *info, bool healthy
+ 	}
+ 	if (programmed == limit || (hold_input_active && programmed < limit)) {
+ 		hold_input_active = true;
++		hold_input_pd = pd;
+ 		last_reason = NULL;
+ 		mutex_unlock(&info->pp_lock[MAIN_CHARGER]);
+ 		return;
+ 	}
+ 	hold_input_active = true;
++	hold_input_pd = pd;
+ 	if (charger_dev_set_input_current(info->chg1_dev, limit)) {
+ 		mutex_unlock(&info->pp_lock[MAIN_CHARGER]);
+ 		goto inactive;
+ 	}
+ 	mutex_unlock(&info->pp_lock[MAIN_CHARGER]);
+ 	last_reason = NULL;
+-	pr_info_ratelimited("hold input: AICR set to %u uA\n", limit);
++	pr_info_ratelimited("hold input: AICR set to %u uA (%s)\n",
++		limit, pd ? "fixed PD" : "legacy");
+ 	return;
+ 
+ inactive:
+ 	if (READ_ONCE(info->cmd_discharging) &&
+-	    info->chr_type == STANDARD_CHARGER &&
+-	    !charger_manager_pd_is_online()) {
++	    info->chr_type == STANDARD_CHARGER) {
+ 		if (last_reason != reason)
+ 			pr_info_ratelimited("hold input withheld: %s\n", reason);
+ 		last_reason = reason;
+@@ -4705,6 +4765,8 @@ void notify_adapter_event(enum adapter_type type, enum adapter_event evt,
+ 		case MTK_PD_CONNECT_NONE:
+ 			mutex_lock(&pinfo->charger_pd_lock);
+ 			chr_err("PD Notify Detach\n");
++			atomic_inc(&hold_pd_epoch);
++			pdc_invalidate_connection();
+ 			pinfo->pd_type = MTK_PD_CONNECT_NONE;
+ 			mutex_unlock(&pinfo->charger_pd_lock);
+ 			charger_dev_enable_hvdcp_det(pinfo->chg2_dev, true);
+@@ -4720,6 +4782,8 @@ void notify_adapter_event(enum adapter_type type, enum adapter_event evt,
+ 		case MTK_PD_CONNECT_HARD_RESET:
+ 			mutex_lock(&pinfo->charger_pd_lock);
+ 			chr_err("PD Notify HardReset\n");
++			atomic_inc(&hold_pd_epoch);
++			pdc_invalidate_connection();
+ 			pinfo->pd_type = MTK_PD_CONNECT_NONE;
+ 			pinfo->pd_reset = true;
+ 			mutex_unlock(&pinfo->charger_pd_lock);
+diff --git a/drivers/power/supply/mediatek/charger_ares/mtk_intf.h b/drivers/power/supply/mediatek/charger_ares/mtk_intf.h
+index 6ec28fc..d5c094a 100644
+--- a/drivers/power/supply/mediatek/charger_ares/mtk_intf.h
++++ b/drivers/power/supply/mediatek/charger_ares/mtk_intf.h
+@@ -56,6 +56,7 @@ extern int adapter_is_support_pd_pps(void);
+ 
+ extern int adapter_get_cap(struct pd_cap *cap);
+ extern int adapter_is_support_pd(void);
++extern void pdc_invalidate_connection(void);
+ 
+ extern int set_charger_manager(struct charger_manager *info);
+ extern int enable_vbus_ovp(bool en);
+diff --git a/drivers/power/supply/mediatek/charger_ares/mtk_pdc.c b/drivers/power/supply/mediatek/charger_ares/mtk_pdc.c
+index 954b66d..25972d2 100644
+--- a/drivers/power/supply/mediatek/charger_ares/mtk_pdc.c
++++ b/drivers/power/supply/mediatek/charger_ares/mtk_pdc.c
+@@ -12,6 +12,8 @@
+  */
+ 
+ #include <linux/errno.h>
++#include <linux/atomic.h>
++#include <mt-plat/mtk_charger.h>
+ #include <linux/mutex.h>
+ #include <linux/delay.h>
+ #include <linux/time.h>
+@@ -26,6 +28,15 @@
+ #define PD_VBUS_COLLPASE_THRESHOLD 3000
+ 
+ static struct pdc *pd = NULL;
++static atomic_t pdc_connection_changed = ATOMIC_INIT(0);
++
++/* Called by detach/hard-reset notifications. Only the charger worker
++ * invalidates its cached PDO state, avoiding concurrent mutation.
++ */
++void pdc_invalidate_connection(void)
++{
++	atomic_set(&pdc_connection_changed, 1);
++}
+ 
+ bool pdc_is_ready(void)
+ {
+@@ -34,6 +45,14 @@ bool pdc_is_ready(void)
+ 
+ void pdc_init_table(void)
+ {
++	if (atomic_xchg(&pdc_connection_changed, 0)) {
++		pd->pd_idx = -1;
++		pd->pd_reset_idx = -1;
++		pd->pd_cap_max_watt = -1;
++		pd->pd_boost_idx = 0;
++		pd->pd_buck_idx = 0;
++		pd->pdc_input_current_limit_setting = -1;
++	}
+ 	pd->cap.nr = 0;
+ 	pd->cap.selected_cap_idx = -1;
+ 
+@@ -176,6 +195,9 @@ int pdc_setup(int idx)
+ 	unsigned int oldmA = 3000000;
+ 	bool force_update = false;
+ 
++	if (idx < 0 || idx >= pd->cap.nr || idx >= ADAPTER_CAP_MAX_NR)
++		return -EINVAL;
++
+ 	if (pd->pd_idx == idx) {
+ 		charger_get_mivr(&oldmivr);
+ 
+@@ -203,7 +225,8 @@ int pdc_setup(int idx)
+ 		ret = adapter_set_cap(pd->cap.max_mv[idx], pd->cap.ma[idx]);
+ 
+ 		if (ret == ADAPTER_OK) {
+-			if (oldmA < pd->cap.ma[idx])
++			if (oldmA < pd->cap.ma[idx] &&
++			    charger_manager_policy_charging_allowed())
+ 				charger_set_input_current(pd->cap.ma[idx]
+ 								* 1000);
+ 
+@@ -214,7 +237,8 @@ int pdc_setup(int idx)
+ 
+ 			pdc_set_mivr(mivr * 1000);
+ 		} else {
+-			if (oldmA > pd->cap.ma[idx])
++			if (oldmA > pd->cap.ma[idx] &&
++			    charger_manager_policy_charging_allowed())
+ 				charger_set_input_current(oldmA * 1000);
+ 
+ 			pdc_set_mivr(oldmivr);
+@@ -227,7 +251,11 @@ int pdc_setup(int idx)
+ 		pd->pd_idx, idx, pd->pd_boost_idx, pd->pd_buck_idx,
+ 		pd->cap.max_mv[idx], pd->cap.ma[idx], ret);
+ 
+-	pd->pd_idx = idx;
++	/* Only cache an acknowledged request; a failure must be retried. */
++	if (ret == ADAPTER_OK)
++		pd->pd_idx = idx;
++	else if (ret != -100)
++		pd->pd_idx = -1;
+ 
+ 	return ret;
+ }
+@@ -265,6 +293,8 @@ int pdc_reset(void)
+ 
+ 	chr_err("%s: reset to default profile\n", __func__);
+ 	pdc_init_table();
++	if (!pd->cap.nr)
++		return -ENODEV;
+ 	pdc_get_reset_idx();
+ 	pdc_setup(pd->pd_reset_idx);
+ 
+@@ -291,13 +321,11 @@ int pdc_get_setting(int *newvbus, int *newcur,
+ 	bool chg1_mivr = false;
+ 
+ 	pdc_init_table();
+-	pdc_get_reset_idx();
+-	pdc_get_cap_max_watt();
+-
+ 	cap = &pd->cap;
+-
+ 	if (cap->nr == 0)
+ 		return -1;
++	pdc_get_reset_idx();
++	pdc_get_cap_max_watt();
+ 
+ 	ret = charger_get_ibus(&ibus);
+ 	if (ret < 0) {
+@@ -317,8 +345,10 @@ int pdc_get_setting(int *newvbus, int *newcur,
+ 	selected_idx = cap->selected_cap_idx;
+ 	idx = selected_idx;
+ 
+-	if (idx < 0 || idx >= ADAPTER_CAP_MAX_NR)
++	if (idx < 0 || idx >= cap->nr || idx >= ADAPTER_CAP_MAX_NR)
+ 		idx = selected_idx = 0;
++	if (pd->pd_buck_idx >= cap->nr || pd->pd_boost_idx >= cap->nr)
++		pdc_get_idx(idx, &pd->pd_boost_idx, &pd->pd_buck_idx);
+ 
+ 	pd_max_watt = cap->max_mv[idx] * (cap->ma[idx]
+ 			/ 100 * (100 - pd->data.ibus_err) - 100);
+@@ -358,7 +388,9 @@ int pdc_get_setting(int *newvbus, int *newcur,
+ 	return 0;
+ 
+ reset:
+-	pdc_reset();
++	if (pdc_reset() < 0 || pd->pd_reset_idx < 0 ||
++	    pd->pd_reset_idx >= cap->nr)
++		return -1;
+ 	*newidx = pd->pd_reset_idx;
+ 	*newvbus = cap->max_mv[*newidx];
+ 	*newcur = cap->ma[*newidx];
+@@ -375,6 +407,8 @@ int pdc_check_leave(void)
+ 	int max_mv = 0;
+ 
+ 	cap = &pd->cap;
++	if (pd->pd_idx < 0 || pd->pd_idx >= cap->nr)
++		return 2;
+ 	max_mv = cap->max_mv[pd->pd_idx];
+ 
+ 	charger_get_ibus(&ibus);
+@@ -528,11 +562,16 @@ int pdc_run(void)
+ 
+ 	ret = pdc_get_setting(&vbus, &cur, &idx);
+ 
+-	if (ret != -1 && idx != -1) {
+-		pd->pdc_input_current_limit_setting =  cur * 1000;
+-		pdc_set_current();
+-		pdc_setup(idx);
+-	}
++	if (ret < 0 || idx < 0 || idx >= pd->cap.nr)
++		return 0;
++
++	pd->pdc_input_current_limit_setting = cur * 1000;
++	pdc_set_current();
++	ret = pdc_setup(idx);
++	if (ret != ADAPTER_OK && ret != -100)
++		return 0;
++	if (pd->pd_idx < 0 || pd->pd_idx >= pd->cap.nr)
++		return 0;
+ 
+ #ifdef CONFIG_BQ2597X_CHARGE_PUMP
+ 	maxwatt_now = pd->cap.max_mv[pd->pd_idx] * pd->cap.ma[pd->pd_idx];
+diff --git a/drivers/power/supply/mediatek/charger_ares/mtk_switch_charging2.c b/drivers/power/supply/mediatek/charger_ares/mtk_switch_charging2.c
+index b47864b..01328ee 100644
+--- a/drivers/power/supply/mediatek/charger_ares/mtk_switch_charging2.c
++++ b/drivers/power/supply/mediatek/charger_ares/mtk_switch_charging2.c
+@@ -648,6 +648,7 @@ static int mtk_switch_charging_plug_out(struct charger_manager *info)
+ 	mtk_pe20_set_is_cable_out_occur(info, true);
+ 	mtk_pe_set_is_cable_out_occur(info, true);
+ 	mtk_pdc_plugout(info);
++	pdc_invalidate_connection();
+ 
+ 	if (info->enable_pe_5)
+ 		pe50_stop();

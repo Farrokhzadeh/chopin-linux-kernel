@@ -70,3 +70,27 @@ After applying all patches to the pinned tree, run `python3 tests/check-hold-pol
 The release v-main-17.1-0631ccdd7812 booted successfully; initial ordinary USB hold was stable, but QC3 hold did not restore sufficient input. Source review confirmed the MT6360 driver omitted its `.is_enabled` callback, so the manager correctly rejected an unsupported primary charge-state read. Patch 0005 wires the existing read-only CHG_EN accessor into that callback and avoids redundant AICR writes that may toggle automatic AICC. The primary-off verification remains mandatory. Repeat physical validation before declaring issue #2 fixed.
 
 Patch 0006 also requires the QC policy worker to confirm a recognized, inhibited, 5 V switch/entry state before the manager can increase system input. Disconnect, pump tuning and QC fault-stop invalidate that permission. Both the manager and QC readiness predicates are exercised by the exact-source mocked regression test, including failed readbacks, fault-stop, reconnect and retained lower input current. Rate-limited transition diagnostics distinguish withheld input from a successful AICR update. Ordinary USB-PD was observed stable under moderate load; its existing contract policy is not changed by this QC-specific handoff. All hardware acceptance still remains required.
+
+### Fixed USB-PD reconnect candidate
+
+The 0006 release supplied roughly 6.4 W during an eight-core load test on
+fixed 5 V PD without measurable battery discharge, but after reconnecting
+the adapter the primary AICR remained at 100 mA. The global PDC profile cache
+was not invalidated by the manager's per-instance plugout reset.
+
+Patch 0007 invalidates that cache on detach/hard reset and retries failed
+profile requests. It prevents the PDC setup path from raising input current
+when charge permission is inhibited. For explicit negotiated fixed 5 V PD
+only, the existing manager hold path can restore input up to 1.5 A (7.5 W
+nominal), further capped by the actual contract, board, thermal, AICL and
+dynamic MIVR limits. All existing health, pump-off, primary-off, power-path
+and input-suspend checks remain in place. A lower current is not repeatedly
+overridden while hold remains active. PPS and QC3 are not expanded by this
+patch.
+
+The existing host test entrypoint now exercises fixed PD hold and the PDC
+cache using the actual patched functions with mocked hardware. Compilation,
+reconnect on the original PD charger, repeated load testing and hardware
+charge/resume validation are required before issue #2 can be closed. QC3
+hardware validation is deferred at the owner's request; the existing QC3
+patches remain intact.
