@@ -1,169 +1,88 @@
 # Chopin Linux Kernel
 
-A reproducible ARM64 Linux kernel distribution layer for the **POCO X3 GT / Redmi Note 10 Pro 5G** (`chopin`, MediaTek MT6891/MT6893), designed for Debian 12, container workloads and headless home-server deployments.
+Build an ARM64 Linux kernel for Debian and Docker on the **POCO X3 GT**
+and **Redmi Note 10 Pro 5G**. This repository packages configuration,
+patches and build scripts for the [ChopinKernels Android 12 source](https://github.com/ChopinKernels/kernel_xiaomi_chopin_android_S).
 
-> **Thank you to [ChopinKernels](https://github.com/ChopinKernels) for the
-> [original Android 12 kernel source](https://github.com/ChopinKernels/kernel_xiaomi_chopin_android_S).**
-> This repository is a small build/configuration and compatibility layer on
-> top of their work. It does not replace or claim authorship of that source.
+[Releases](https://github.com/Farrokhzadeh/chopin-linux-kernel/releases) · [Boot image packaging](docs/BOOT-IMAGE.md) · [Headless configuration](docs/HEADLESS.md) · [Wi-Fi compatibility](docs/WIFI-COMPATIBILITY.md)
 
-The project downloads the pinned upstream source and Proton Clang 13, applies
-vendor Wi-Fi compatibility and charging-policy patches, enables the required container options,
-and produces traceable build artifacts. The large kernel tree and proprietary
-Xiaomi modules are deliberately not redistributed here.
+| Target | Details |
+| --- | --- |
+| Device | `chopin` · MediaTek MT6891/MT6893 |
+| Kernel | Linux `4.14.186-ge42bf4992` · ARM64 |
+| Toolchain | Proton Clang 13 |
+| Reference system | Debian 12 · Xiaomi firmware `V14.0.6.0.TKPMIXM` |
 
-## Features
+## Build profiles
 
-- Kernel release `4.14.186-ge42bf4992`
-- Docker's generally necessary kernel options
-- OverlayFS on an F2FS Debian root filesystem
-- built-in FUSE filesystem support for userspace mounts (including MEGAcmd)
-- IPv4/IPv6 NAT, bridge netfilter and basic IPVS support
-- cgroup device, pids, CPU bandwidth, block I/O and perf controllers
-- legacy cgroup v1 boot mode for Linux 4.14 compatibility
-- compatibility exports required by Xiaomi's Android 12 Wi-Fi modules
-- reproducible local, GitHub Actions and GitLab CI builds
+| Profile | Use |
+| --- | --- |
+| `headless` (default on this branch) | Server installations without a display or cellular service. Applies the [peripheral configuration](config/headless.config) and kernel power policy. |
+| `compatibility` | Retains the original vendor peripheral configuration with the project's container and compatibility patches. |
 
-The tested phone used Xiaomi vendor firmware `V14.0.6.0.TKPMIXM` (Android 12)
-and Debian 12. Other vendor releases may expect a different private module ABI.
+The headless profile has not been built or validated on hardware. Keep a working
+boot image and independent recovery access. Proprietary Wi-Fi modules must match
+the vendor firmware and kernel ABI.
 
-## Quick build (Debian/Ubuntu)
+## Quick start
 
-Install dependencies:
+On Debian or Ubuntu, install the build dependencies and choose a profile.
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y \
   bc bison build-essential ca-certificates cpio curl device-tree-compiler \
   flex git libelf-dev libssl-dev python3 rsync xz-utils
-```
 
-Build:
-
-```bash
-git clone https://github.com/Farrokhzadeh/chopin-linux-kernel.git
+git clone --branch headless-power https://github.com/Farrokhzadeh/chopin-linux-kernel.git
 cd chopin-linux-kernel
-make -j"$(nproc)"
+CHOPIN_PROFILE=headless make
 ```
 
-The wrapper clones its pinned dependencies into `.work/` and writes results to
-`dist/`. Override `JOBS`, `WORK_ROOT`, `OUT_DIR` or `DIST_DIR` when needed:
+For a compatibility build, run `CHOPIN_PROFILE=compatibility make`.
+The scripts fetch dependencies into `.work/` and write artifacts to `dist/`.
+Set `JOBS`, `WORK_ROOT`, `OUT_DIR` or `DIST_DIR` to change these defaults.
+Keep the host toolchain first in `PATH` so the host linker can read modern
+glibc RELR sections.
 
-```bash
-JOBS=8 WORK_ROOT=/fast-disk/chopin-work ./scripts/build.sh
-```
+## Kernel features
 
-Do **not** put Proton Clang's `bin` directory first in `PATH`. Its old host
-linker cannot read modern glibc RELR sections. The script passes target tools
-explicitly while leaving host utilities on the host toolchain.
+- **Containers** — cgroup v1, namespaces, CPU bandwidth and block I/O controls,
+  OverlayFS on F2FS, bridge netfilter, IPv4/IPv6 NAT and basic IPVS support.
+- **Storage** — built-in FUSE for userspace filesystems, including
+  [MEGAcmd mounts](docs/MEGA-FUSE.md).
+- **Connectivity** — vendor Wi-Fi symbol exports for Xiaomi Android 12 modules.
+- **Power management** — [charging policy](docs/CHARGING-POLICY.md) for charge
+  inhibition and input suspension, with [rate-limited vendor logs](docs/VENDOR-LOGGING.md).
 
-For the headless build profile and full vendor device-tree preparation, see
-[Headless configuration](docs/HEADLESS.md). Use `CHOPIN_PROFILE=compatibility`
-to retain the original peripheral configuration.
+The kernel appends `systemd.unified_cgroup_hierarchy=0` while retaining
+bootloader arguments. This avoids the cgroup v2 device-BPF incompatibility
+between Linux 4.14 and current container runtimes.
 
-## Build outputs
+## Artifacts and installation
 
-| File | Purpose |
-|---|---|
-| `Image` | Raw ARM64 kernel; use this when replacing `kernel` in a boot image |
-| `Image.gz` | Compressed kernel |
-| `Image.gz-dtb` | Community DTB appended form; not for the tested header-v2 boot image |
-| `chopin.dtb` | Community overlay DTB; not a replacement for Xiaomi's full boot DTB |
-| `kernel.config` | Effective configuration |
-| `Module.symvers` | Exported symbol versions |
-| `kernel.release` | Expected `uname -r` |
-| `SHA256SUMS` | Artifact integrity hashes |
-| `build.log` | Complete compiler output |
+**Raw kernel artifacts cannot be flashed directly to a boot partition.**
+Follow the [boot image guide](docs/BOOT-IMAGE.md) to preserve the installation's
+ramdisk, boot metadata and full vendor device tree.
 
-CI artifacts are **not directly flashable boot images**. The tested Debian boot
-image uses Android boot header v2 with a separate full DTB and a custom
-ramdisk. See [Boot image packaging](docs/BOOT-IMAGE.md).
+| Output | Purpose |
+| --- | --- |
+| `Image` | Raw kernel for repacking the Android header-v2 boot image |
+| `Image.gz`, `Image.gz-dtb` | Compressed kernel and community DTB variant |
+| `chopin.dtb` | Community overlay only. Never substitute it for the full vendor DTB. |
+| `chopin-headless.dtb` | Optional full-tree derivative when [a standalone vendor DTB is supplied](docs/HEADLESS.md) |
+| `kernel.config`, `kernel.release`, `Module.symvers` | Resolved configuration, release and exported symbol versions |
+| `SHA256SUMS`, `build.log` | Artifact hashes and compiler output |
 
-## Build automation and releases
+## Source and license
 
-GitHub Actions runs on every branch push (including merges to `main`), pull
-request and manual run. Non-main branches and pull requests build and verify
-outputs; they upload temporary Actions artifacts but do not publish releases.
+[Source inputs](SOURCE.lock) identify the upstream revision and compiler branch.
+The [configuration script](scripts/configure.sh) applies the selected profile
+before Kconfig resolves dependencies. The upstream tree and proprietary
+Xiaomi modules are downloaded separately or supplied by the installation.
 
-On `main`, the workflow builds and automatically publishes the raw kernel
-artifacts and SHA256SUMS to [GitHub Releases](https://github.com/Farrokhzadeh/chopin-linux-kernel/releases)
-without a separate CI verification step. Each build attempt gets its own
-`v-main-<run>.<attempt>-<commit>` tag. No manual tag is needed. The build's
-required configuration and kernel ABI safeguards remain in the build scripts.
-Releases are not hardware-tested boot images.
-
-GitLab can build this project too. `.gitlab-ci.yml` uses an Ubuntu 24.04
-container and publishes `dist/` for 14 days. A shared runner needs roughly
-20–30 GB free disk, several GB of RAM and up to three hours; runner limits and
-clone bandwidth decide whether a specific GitLab plan is sufficient.
-
-## Technical notes
-
-Linux 4.14 lacks the cgroup-v2 device-BPF behavior expected by current runc.
-With a unified hierarchy, containers failed at startup with:
-
-```text
-bpf_prog_query(BPF_CGROUP_DEVICE) failed: invalid argument
-```
-
-The built-in command line appends `systemd.unified_cgroup_hierarchy=0`, causing
-systemd to mount the v1 controllers required by Docker. Bootloader arguments
-are still retained because `CONFIG_CMDLINE_EXTEND=y` is used.
-
-The Wi-Fi patch restores two Xiaomi/MediaTek private exports used by the vendor
-modules. Its layout and cost are documented in
-[Wi-Fi compatibility](docs/WIFI-COMPATIBILITY.md).
-
-## MEGA FUSE mounts
-
-`CONFIG_FUSE_FS=y` is included and enforced by the build configuration checker.
-This enables the kernel side of FUSE; a working `/dev/fuse`, userspace FUSE
-support and mount permissions are still needed. See
-[MEGA FUSE setup and verification](docs/MEGA-FUSE.md). The GitHub Actions
-runner cannot validate mount permissions on a real phone.
-
-## Verify a running phone
-
-```bash
-uname -r
-cat /proc/cmdline
-findmnt -t cgroup,cgroup2
-cat /proc/modules
-sudo docker info
-sudo docker run --rm hello-world
-```
-
-Expected essentials are release `4.14.186-ge42bf4992`, the legacy-cgroup flag,
-v1 controller mounts, and all four connectivity modules loaded.
-
-## Reproducibility and scope
-
-Pinned inputs are in `SOURCE.lock`. The short upstream commit ID is verified
-after cloning. `config/docker-required.config` is human-readable documentation;
-`scripts/configure.sh` is the executable configuration source of truth, and
-`scripts/verify-config.sh` fails if essential options disappear.
-
-This is an enthusiast device kernel, not an official Xiaomi, Debian, Docker or
-ChopinKernels release. Keep known-good boot images and an external recovery
-path. Unlocking or flashing can erase data or make the device unbootable.
-
-## License and credits
-
-The overlay project is GPL-2.0-only. Downloaded components retain their own
-licenses and copyright notices.
-
-- Kernel source: [ChopinKernels/kernel_xiaomi_chopin_android_S](https://github.com/ChopinKernels/kernel_xiaomi_chopin_android_S), branch `S`, commit `e42bf4992`
-- Compiler: [Proton Clang](https://gitlab.com/LeCmnGend/proton-clang), branch `clang-13`
-- Container config reference: [Moby `check-config.sh`](https://github.com/moby/moby/blob/master/contrib/check-config.sh)
-
-Special thanks again to the ChopinKernels maintainers and contributors: this
-work exists because they published the device kernel source.
-
-
-## Vendor logging
-
-Selected repeated QC3 status messages and successful 5 V mode selections are rate-limited, preserving error and state-transition diagnostics. See [Vendor diagnostic volume](docs/VENDOR-LOGGING.md).
-
-## Charging policy
-
-The charging-policy patch is intended to make charge-only inhibition and input suspension authoritative for QC3 and PD/PPS policy workers. The main build completed successfully and booted on Chopin on 2026-12-17. Initial 5 V USB hold passed; full QC3/PD/PPS and charging-transition acceptance remains outstanding. See [Charging policy validation](docs/CHARGING-POLICY.md).
+This independent project is licensed under [GPL-2.0-only](LICENSE). Credit goes
+to [ChopinKernels](https://github.com/ChopinKernels) for the original kernel,
+[Proton Clang](https://gitlab.com/LeCmnGend/proton-clang) for the compiler and
+[Moby](https://github.com/moby/moby/blob/master/contrib/check-config.sh) for
+the container configuration reference.

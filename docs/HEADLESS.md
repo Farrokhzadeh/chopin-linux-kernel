@@ -1,43 +1,55 @@
-# Headless kernel configuration
+# Headless configuration
 
-The headless profile reduces phone-specific driver initialization while
-retaining shared MediaTek power and connectivity infrastructure. Select it
-with `CHOPIN_PROFILE=headless make` (the branch default); use
-`CHOPIN_PROFILE=compatibility make` to restore the original driver policy.
-The build retains the pinned vendor ABI/configuration safeguards.
+Use `CHOPIN_PROFILE=headless make` for a dedicated server without a display or
+cellular service. The compatibility profile keeps the original driver selection.
+Use separate output directories when retaining artifacts for both profiles.
 
-The headless configuration is in `config/headless.config`, applied before
-Kconfig dependency resolution. Its CCCI patch retains modem infrastructure,
-runs the vendor first-boot shutdown sequence and refuses modem-start
-requests; the WL2866D patch avoids the display-specific first-disable bypass.
-The ordinary regulator framework remains responsible for unused supplies.
-The profile removes selected driver initialization, not necessarily the
-physical standby current of every peripheral.
+## Kernel policy
 
-## Full vendor device tree
+- The [configuration fragment](../config/headless.config) excludes phone
+  peripherals before Kconfig resolves dependencies. The effective settings
+  appear in `dist/kernel.config`.
+- CCCI retains its vendor first-boot power-down path. Headless mode blocks
+  start and soft-start requests and checks the initial modem clock reference
+  and register mapping before calling the platform shutdown path.
+- The WL2866D driver allows normal regulator cleanup on the first disable.
+  On Chopin the second WL2866D DVDD2 output supplies both panel variants.
+- When the bootloader sets `clk_ignore_unused`, the MT6893 clock code limits
+  cleanup to unclaimed camera timing and sensor interface muxes without
+  children. Critical, prepared, orphaned and protected clocks are excluded.
+- Schedutil waits at least 2 ms between upward frequency changes. This may
+  affect burst latency. Downscaling retains the vendor transition delay.
+  FPSGO releases its frame-related DDR boost request and leaves other
+  bandwidth clients and dynamic memory scaling in control.
 
-The ordinary build output `chopin.dtb` remains a community overlay.
-To prepare a copy of the full extracted vendor DTB for the headless profile:
+## Optional full device tree
+
+The default build does not alter a full vendor DTB. For a separate copy of a
+single version 17 K10A vendor tree, supply the extracted DTB at build time.
 
 ```sh
-./scripts/headless-dtb.sh dtb-original dtb-headless
+CHOPIN_PROFILE=headless CHOPIN_VENDOR_DTB=/path/to/vendor.dtb make
 ```
 
-The script only changes peripheral node status values, retaining controller
-buses, regulator providers, modem infrastructure and shared connectivity.
-It rejects an existing output path and requires characteristic nodes of the
-full vendor tree. DTBO overlays applied by the bootloader may override status
-values; the effective tree must be considered when packaging. Never apply this
-to an entire boot image, DTB bundle or community overlay. Use the known-good
-original full tree with the compatibility kernel.
+The build adds `chopin-headless.dtb` to the output and checksum manifest.
+Only use artifacts listed in the current manifest. To generate the file
+independently, run `./scripts/headless-dtb.sh vendor.dtb headless.dtb`.
+The standalone command requires a new output path, Python 3 and fdtput.
 
-## Boundaries
+The tool disables selected device nodes and removes the boot-on flag from
+VFP or panel DVDD2 only when their supply references match the known
+consumers. It preserves always-on constraints, regulator providers, shared
+buses and Wi-Fi. Missing references leave supply constraints unchanged.
+The bootloader can apply further DTBO changes. Never pass a bundle, boot
+image or the community overlay to this tool.
 
-No unconditional regulator writes or blanket clock shutdowns are performed.
-The external Wi-Fi/Bluetooth vendor modules, bootloader arguments,
-GPS/Bluetooth/NFC physical shutdown dependencies, dedicated RF, fingerprint,
-audio and camera rail state, CPU/DRAM scaling and shared clock gating require
-board-level confirmation. The profile does not remove vendor GPU/DRM/CCCI
-interfaces indiscriminately. The bootloader-supplied `clk_ignore_unused`
-flag is deliberately retained pending a dependency audit. No power saving
-or hardware compatibility is asserted until measured on a booted device.
+The [kernel-only packaging guide](BOOT-IMAGE.md) preserves the original DTB.
+Using a modified full tree is a separate packaging choice. Keep the original
+kernel and full tree together for rollback.
+
+## Hardware limits
+
+The profile has not been built or hardware-validated. Driver selection cannot
+establish physical rail current. Vendor radio modules, firmware, shared RF
+supplies and board-specific power domains may remain active. The profile
+does not force shared regulators off, change charging limits or offline cores.

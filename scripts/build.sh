@@ -41,10 +41,25 @@ cp -a "$OUT_DIR/Module.symvers" "$DIST_DIR/Module.symvers"
 make -s "${build_args[@]}" kernelrelease > "$DIST_DIR/kernel.release"
 [[ "$(cat "$DIST_DIR/kernel.release")" == "$KERNEL_RELEASE" ]] || \
     die "built kernel release differs from $KERNEL_RELEASE"
+extra_outputs=()
+if [[ -n "${CHOPIN_VENDOR_DTB:-}" ]]; then
+    [[ "${CHOPIN_PROFILE:-headless}" == headless ]] ||
+        die "CHOPIN_VENDOR_DTB requires the headless profile"
+    stage="$(mktemp -d "$DIST_DIR/.dtb.XXXXXX")"
+    trap 'rm -f -- "$stage/chopin-headless.dtb"; rmdir -- "$stage"' EXIT
+    "$PROJECT_ROOT/scripts/headless-dtb.sh" "$CHOPIN_VENDOR_DTB" "$stage/chopin-headless.dtb"
+    if [[ "$CHOPIN_VENDOR_DTB" -ef "$DIST_DIR/chopin-headless.dtb" ]]; then
+        die "vendor input must be separate from the generated DTB"
+    fi
+    mv -T -- "$stage/chopin-headless.dtb" "$DIST_DIR/chopin-headless.dtb"
+    rmdir -- "$stage"
+    trap - EXIT
+    extra_outputs+=(chopin-headless.dtb)
+fi
 (
     cd "$DIST_DIR"
     sha256sum Image Image.gz Image.gz-dtb chopin.dtb kernel.config \
-        Module.symvers kernel.release > SHA256SUMS
+        Module.symvers kernel.release "${extra_outputs[@]}" > SHA256SUMS
 )
 
 printf 'Build complete: %s\n' "$DIST_DIR"
