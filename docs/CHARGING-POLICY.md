@@ -58,3 +58,9 @@ remain to be verified.
 - Confirm all stock fault handling and hardware safety controls remain active.
 
 Issue #2 stays open until hardware acceptance has passed.
+
+## Coordinated hold-input candidate (issue #2)
+
+Patch 0004 separates intentional charge-only hold from other FCC inhibits. For a recognized 5 V DCP/QC3 source it permits up to 500 mA input, bounded by the stock board, thermal and cached AICL limits, only after checking that the main charger and pumps are off and the existing power path is enabled. It withdraws that temporary setting on loss of eligibility. No charging enable, voltage negotiation or protection register is added. PD/PPS contract-aware hold supply is deliberately not enabled by this candidate; it remains an acceptance item. The QC3 and PD exits no longer write 3 A while manager charging is inhibited.
+
+After applying all patches to the pinned tree, run `python3 tests/check-hold-policy.py /path/to/patched/kernel` from the wrapper. The test compiles the actual hold helper with mocked charger operations; it cannot establish electrical safety or verify asynchronous worker races. Hardware acceptance and authorized recovery-ready flash remain required. A 500 mA ceiling may still be insufficient during heavy load.
