@@ -16,6 +16,9 @@ assert ".is_enabled = mt6360_get_charge_enabled," in driver_text
 assert "return mt6360_is_charger_enabled(mpci, en);" in driver_text
 body = source.read_text().split("static bool hold_pump_off(", 1)[1].split(
     "static void charger_check_status(", 1)[0]
+qc_source = pathlib.Path(sys.argv[1]) / "drivers/power/supply/ti_ares/cp_qc30.c"
+qc_body = qc_source.read_text().split("static bool cp_hold_ready(", 1)[1].split(
+    "static void cp_workfunc(", 1)[0]
 stub = r'''
 #include <stdbool.h>
 #include <stdint.h>
@@ -24,6 +27,7 @@ stub = r'''
 #include <stdio.h>
 typedef uint32_t u32;
 #define READ_ONCE(x) (x)
+#define pr_info_ratelimited(...) ((void)0)
 #define min_t(t,a,b) ((t)(a)<(t)(b)?(t)(a):(t)(b))
 #define MAIN_CHARGER 0
 #define STANDARD_CHARGER 1
@@ -50,9 +54,16 @@ struct charger_manager {
     void *main_psy, *usb_psy, *battery_psy;
     struct charger_device *chg1_dev;
 };
-static bool cool_only_zero_fcc, hold_input_active, path, pd, disabled, pump_missing;
+static bool cool_only_zero_fcc, hold_input_active, path, pd, disabled, pump_missing, qc_hold_ready;
 static int vbus, type, icl, writes, last, thermal, read_error, write_error, cool, present, boot, programmed, aicr_read_error, primary_read_error;
 static struct charger_device main_dev, pump1, pump2;
+enum { CP_STATE_ENTRY, CP_STATE_SW_ENTRY, CP_STATE_DISCONNECT, CP_STATE_STOP_CHARGE, CP_STATE_FLASH2_TUNE };
+static struct {
+    int usb_present, usb_type, state;
+    struct { int vbus_pres, charge_enabled, vbus_volt; } bq2597x;
+} pm_state;
+static bool charging_allowed;
+static bool charger_manager_policy_charging_allowed(void) { return charging_allowed; }
 static bool is_disable_charger(void) { return disabled; }
 static int get_boot_mode(void) { return boot; }
 static bool charger_manager_pd_is_online(void) { return pd; }
@@ -91,7 +102,7 @@ static struct charger_manager i;
 static void reset(void) {
     memset(&i,0,sizeof(i));
     main_dev.enabled=pump1.enabled=pump2.enabled=false;
-    cool_only_zero_fcc=path=true;
+    cool_only_zero_fcc=path=qc_hold_ready=true;
     hold_input_active=pd=disabled=pump_missing=false;
     vbus=5000; type=POWER_SUPPLY_TYPE_USB_HVDCP_3;
     icl=thermal=3000000; writes=last=read_error=write_error=boot=0;
@@ -130,6 +141,8 @@ int main(void) {
     BLOCK(i.vbusov_stat=true);
     BLOCK(i.sc.disable_charger=true);
     BLOCK(pd=true);
+    BLOCK(qc_hold_ready=false);
+    CAP(qc_hold_ready=false;type=POWER_SUPPLY_TYPE_USB_DCP;i.dcp_confirmed=true,500000);
     BLOCK(disabled=true);
     BLOCK(pump1.enabled=true);
     BLOCK(pump2.enabled=true);
@@ -158,13 +171,29 @@ int main(void) {
     charger_update_hold_input(&i,true); assert(writes==1);
     programmed=200000; charger_update_hold_input(&i,true); assert(writes==1);
     thermal=150000; charger_update_hold_input(&i,true); assert(writes==2 && last==150000);
-    puts("hold policy checks passed");
+    qc_hold_ready=false; charger_update_hold_input(&i,true); assert(last==100000 && !hold_input_active);
+    pm_state.usb_present=1; pm_state.usb_type=POWER_SUPPLY_TYPE_USB_HVDCP_3;
+    pm_state.bq2597x.vbus_pres=1; pm_state.bq2597x.vbus_volt=5000;
+    pm_state.state=CP_STATE_ENTRY; assert(cp_hold_ready(true,0,0));
+    pm_state.state=CP_STATE_SW_ENTRY; assert(cp_hold_ready(true,0,0));
+    pm_state.state=CP_STATE_STOP_CHARGE; assert(!cp_hold_ready(true,0,0));
+    pm_state.state=CP_STATE_DISCONNECT; assert(!cp_hold_ready(true,0,0));
+    pm_state.state=CP_STATE_FLASH2_TUNE; assert(!cp_hold_ready(true,0,0));
+    pm_state.state=CP_STATE_ENTRY;
+    assert(!cp_hold_ready(false,0,0));
+    assert(!cp_hold_ready(true,-1,0)); assert(!cp_hold_ready(true,0,-1));
+    pm_state.bq2597x.charge_enabled=1; assert(!cp_hold_ready(true,0,0));
+    pm_state.bq2597x.charge_enabled=0; pm_state.bq2597x.vbus_volt=9000;
+    assert(!cp_hold_ready(true,0,0)); pm_state.bq2597x.vbus_volt=5000;
+    charging_allowed=true; assert(!cp_hold_ready(true,0,0)); charging_allowed=false;
+    pm_state.usb_present=0; assert(!cp_hold_ready(true,0,0));
+    puts("hold policy and QC readiness checks passed");
 }
 '''
 with tempfile.TemporaryDirectory() as td:
     c = pathlib.Path(td) / "hold.c"
     exe = pathlib.Path(td) / "hold"
-    c.write_text(stub + "\nstatic bool hold_pump_off(" + body + tests)
+    c.write_text(stub + "\nstatic bool hold_pump_off(" + body + "\nstatic bool cp_hold_ready(" + qc_body + tests)
     subprocess.run(["cc", "-std=c99", "-Wall", "-Wextra", "-Wno-unused-parameter",
                     "-Werror", str(c), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
