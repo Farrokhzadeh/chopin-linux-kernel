@@ -1,0 +1,754 @@
+diff --git a/drivers/clk/clk.c b/drivers/clk/clk.c
+index 0ea851f..89a8372 100644
+--- a/drivers/clk/clk.c
++++ b/drivers/clk/clk.c
+@@ -9,6 +9,7 @@
+  * Standard functionality for the common clock API.  See Documentation/clk.txt
+  */
+ 
++#include <linux/chopin_headless.h>
+ #include <linux/clk.h>
+ #include <linux/clk-provider.h>
+ #include <linux/clk/clk-conf.h>
+@@ -759,16 +760,12 @@ static void clk_unprepare_unused_subtree(struct clk_core *core)
+ 	}
+ }
+ 
+-static void clk_disable_unused_subtree(struct clk_core *core)
++static void clk_disable_unused_one(struct clk_core *core)
+ {
+-	struct clk_core *child;
+ 	unsigned long flags;
+ 
+ 	lockdep_assert_held(&prepare_lock);
+ 
+-	hlist_for_each_entry(child, &core->children, child_node)
+-		clk_disable_unused_subtree(child);
+-
+ 	if (core->flags & CLK_OPS_PARENT_ENABLE)
+ 		clk_core_prepare_enable(core->parent);
+ 
+@@ -799,6 +796,62 @@ static void clk_disable_unused_subtree(struct clk_core *core)
+ 	if (core->flags & CLK_OPS_PARENT_ENABLE)
+ 		clk_core_disable_unprepare(core->parent);
+ }
++
++static void clk_disable_unused_subtree(struct clk_core *core)
++{
++	struct clk_core *child;
++
++	lockdep_assert_held(&prepare_lock);
++	hlist_for_each_entry(child, &core->children, child_node)
++		clk_disable_unused_subtree(child);
++	clk_disable_unused_one(core);
++}
++
++#if defined(CONFIG_CHOPIN_HEADLESS) && defined(CONFIG_COMMON_CLK_MT6885)
++static void __init chopin_gate_muxes(enum chopin_domain domain,
++				     const char * const *names, size_t count)
++{
++	struct clk_core *core;
++	size_t i;
++
++	/* A prepared child holds its parent. CCF serializes PG prepare
++	 * and unprepare under this same lock. Never walk powered-off banks.
++	 */
++	lockdep_assert_held(&prepare_lock);
++	for (i = 0; i < count; i++) {
++		core = clk_core_lookup(names[i]);
++		if (!core || core->orphan || core->prepare_count ||
++		    (core->flags & (CLK_IGNORE_UNUSED | CLK_IS_CRITICAL |
++				    CLK_OPS_PARENT_ENABLE)))
++			continue;
++		if (!chopin_media_off(domain))
++			return;
++		clk_disable_unused_one(core);
++	}
++}
++
++static void __init chopin_gate_media_muxes(void)
++{
++	static const char * const imaging[] = {
++		"camtg_sel", "camtg2_sel", "camtg3_sel", "camtg4_sel",
++		"camtg5_sel", "camtg6_sel", "scam_sel",
++		"seninf_sel", "seninf1_sel", "seninf2_sel", "seninf3_sel",
++		"cam_sel", "ccu_sel", "img1_sel", "img2_sel", "ipe_sel", "dpe_sel",
++	};
++	static const char * const video[] = {
++		"venc_sel", "vdec_sel", "vdec_lat_sel",
++	};
++	static const char * const panel[] = { "disp_pwm_sel" };
++
++	if (!chopin_k10a())
++		return;
++	clk_prepare_lock();
++	chopin_gate_muxes(CHOPIN_IMAGING, imaging, ARRAY_SIZE(imaging));
++	chopin_gate_muxes(CHOPIN_VIDEO, video, ARRAY_SIZE(video));
++	chopin_gate_muxes(CHOPIN_PANEL, panel, ARRAY_SIZE(panel));
++	clk_prepare_unlock();
++}
++#endif
+ #endif
+ 
+ static bool clk_ignore_unused;
+@@ -809,7 +862,7 @@ static int __init clk_ignore_unused_setup(char *__unused)
+ }
+ __setup("clk_ignore_unused", clk_ignore_unused_setup);
+ 
+-static int clk_disable_unused(void)
++static int __init clk_disable_unused(void)
+ {
+ #if (!defined(CONFIG_MACH_MT6771) && !defined(CONFIG_MACH_MT6739) &&	\
+ 	!defined(CONFIG_MACH_MT6785) && !defined(CONFIG_MACH_MT6768) &&	\
+@@ -818,29 +871,8 @@ static int clk_disable_unused(void)
+ #endif
+ 
+ 	if (clk_ignore_unused) {
+-#if defined(CONFIG_CHOPIN_HEADLESS) && defined(CONFIG_COMMON_CLK_MT6893)
+-		/* Only touch unclaimed top-level camera timing muxes.
+-		 * Never descend into powered-off peripheral register banks.
+-		 */
+-		static const char * const names[] = {
+-			"camtg_sel", "camtg2_sel", "camtg3_sel",
+-			"camtg4_sel", "camtg5_sel", "camtg6_sel",
+-			"seninf_sel", "seninf1_sel", "seninf2_sel", "seninf3_sel",
+-		};
+-		unsigned int i;
+-
+-		clk_prepare_lock();
+-		for (i = 0; i < ARRAY_SIZE(names); i++) {
+-			core = clk_core_lookup(names[i]);
+-			if (!core || core->orphan || core->prepare_count ||
+-			    !hlist_empty(&core->children) ||
+-			    (core->flags & (CLK_IGNORE_UNUSED | CLK_IS_CRITICAL |
+-					    CLK_OPS_PARENT_ENABLE)))
+-				continue;
+-			clk_disable_unused_subtree(core);
+-		}
+-		clk_prepare_unlock();
+-		pr_info("clk: headless camera clock cleanup complete, retaining other clocks\n");
++#if defined(CONFIG_CHOPIN_HEADLESS) && defined(CONFIG_COMMON_CLK_MT6885)
++		chopin_gate_media_muxes();
+ 		return 0;
+ #endif
+ 		pr_warn("clk: Not disabling unused clocks\n");
+diff --git a/drivers/clk/mediatek/clk-mt6885-pg.c b/drivers/clk/mediatek/clk-mt6885-pg.c
+index 27a180e..c21673e 100644
+--- a/drivers/clk/mediatek/clk-mt6885-pg.c
++++ b/drivers/clk/mediatek/clk-mt6885-pg.c
+@@ -10,6 +10,7 @@
+  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  * GNU General Public License for more details.
+  */
++#include <linux/chopin_headless.h>
+ #include <linux/clk.h>
+ #include <linux/clkdev.h>
+ #include <linux/clk-provider.h>
+@@ -4388,6 +4389,42 @@ static int VPU_sys_disable_op(struct subsys *sys)
+ 	return spm_mtcmos_vpu(STA_POWER_DOWN);
+ }
+ 
++#ifdef CONFIG_CHOPIN_HEADLESS
++/* The camera and codec muxes live in TOPCKGEN. Read only SPM status,
++ * never a clock register inside an unpowered image or video engine.
++ */
++bool chopin_media_off(enum chopin_domain domain)
++{
++	u32 mask;
++
++	switch (domain) {
++	case CHOPIN_IMAGING:
++		mask = CAM_PWR_STA_MASK | CAM_RAWA_PWR_STA_MASK |
++			CAM_RAWB_PWR_STA_MASK | CAM_RAWC_PWR_STA_MASK |
++			ISP_PWR_STA_MASK | ISP2_PWR_STA_MASK | IPE_PWR_STA_MASK;
++		break;
++	case CHOPIN_VIDEO:
++		mask = VDE_PWR_STA_MASK | VDE2_PWR_STA_MASK |
++			VEN_PWR_STA_MASK | VEN_CORE1_PWR_STA_MASK;
++		break;
++	case CHOPIN_PANEL:
++		mask = DIS_PWR_STA_MASK | MDP_PWR_STA_MASK;
++		break;
++	default:
++		return false;
++	}
++
++	return spm_base && !((spm_read(PWR_STATUS) |
++			      spm_read(PWR_STATUS_2ND)) & mask);
++}
++
++bool chopin_md1_is_off(void)
++{
++	/* Same acknowledgement used by spm_mtcmos_ctrl_md1(). */
++	return spm_base && !(spm_read(PWR_STATUS) & MD1_PWR_STA_MASK);
++}
++#endif
++
+ static int sys_get_state_op(struct subsys *sys)
+ {
+ 	unsigned int sta = clk_readl(PWR_STATUS);
+diff --git a/drivers/gpu/drm/mediatek/mtk_drm_drv.c b/drivers/gpu/drm/mediatek/mtk_drm_drv.c
+index 24d249b..ef39839 100644
+--- a/drivers/gpu/drm/mediatek/mtk_drm_drv.c
++++ b/drivers/gpu/drm/mediatek/mtk_drm_drv.c
+@@ -4079,6 +4079,12 @@ static int __init mtk_drm_init(void)
+ {
+ 	int ret;
+ 	int i;
++
++	/* Avoid panel, MIPI TX, display debug and scanout registrations.
++	 * The independent CCF, SMI and IOMMU providers remain available.
++	 */
++	if (IS_ENABLED(CONFIG_CHOPIN_HEADLESS))
++		return 0;
+ 	mi_disp_feature_init();
+ 	mi_disp_log_init();
+ 	DDPINFO("%s+\n", __func__);
+@@ -4105,6 +4111,8 @@ static void __exit mtk_drm_exit(void)
+ {
+ 	int i;
+ 
++	if (IS_ENABLED(CONFIG_CHOPIN_HEADLESS))
++		return;
+ 	for (i = ARRAY_SIZE(mtk_drm_drivers) - 1; i >= 0; i--)
+ 		platform_driver_unregister(mtk_drm_drivers[i]);
+ }
+diff --git a/drivers/misc/mediatek/Makefile b/drivers/misc/mediatek/Makefile
+index 5715563..e4fb117 100644
+--- a/drivers/misc/mediatek/Makefile
++++ b/drivers/misc/mediatek/Makefile
+@@ -21,6 +21,7 @@ subdir-ccflags-y += -I$(srctree)/drivers/misc/mediatek/include/mt-plat/$(MTK_PLA
+ subdir-ccflags-y += -I$(srctree)/drivers/misc/mediatek/include/mt-plat/
+ subdir-ccflags-y += -I$(srctree)/drivers/mmc/host/mediatek/$(MTK_PLATFORM)
+ 
++obj-$(CONFIG_CHOPIN_HEADLESS) += chopin_headless.o
+ obj-$(CONFIG_MTK_L3C_PART) += l3c_part/
+ obj-$(CONFIG_MTK_EMI) += emi/
+ obj-$(CONFIG_MTK_EMI_BWL)	+= emi_bwl/
+diff --git a/drivers/misc/mediatek/btif/common/mtk_btif.c b/drivers/misc/mediatek/btif/common/mtk_btif.c
+index a68e738..483d1d6 100644
+--- a/drivers/misc/mediatek/btif/common/mtk_btif.c
++++ b/drivers/misc/mediatek/btif/common/mtk_btif.c
+@@ -34,6 +34,17 @@
+ #endif
+ #define DFT_TAG "MTK-BTIF"
+ 
++#ifdef CONFIG_CHOPIN_HEADLESS
++/* WMT can use this transport too. Keep vendor module access by default. */
++static bool chopin_btif_off;
++
++static int __init chopin_btif_setup(char *str)
++{
++	return !kstrtobool(str, &chopin_btif_off);
++}
++__setup("chopin.btif_off=", chopin_btif_setup);
++#endif
++
+ #define BTIF_CDEV_SUPPORT 0
+ 
+ #include "btif_pub.h"
+@@ -1623,6 +1634,11 @@ int btif_open(struct _mtk_btif_ *p_btif)
+ {
+ 	int i_ret = -1;
+ 
++#ifdef CONFIG_CHOPIN_HEADLESS
++	/* Reject before disabling deep idle or starting BTIF DMA. */
++	if (chopin_btif_off)
++		return -ENODEV;
++#endif
+ 	if (p_btif->enable)
+ 		return E_BTIF_ALREADY_OPEN;
+ 
+diff --git a/drivers/misc/mediatek/chopin_headless.c b/drivers/misc/mediatek/chopin_headless.c
+new file mode 100644
+index 0000000..1750e7c
+--- /dev/null
++++ b/drivers/misc/mediatek/chopin_headless.c
+@@ -0,0 +1,359 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* One-shot K10A boot handoff. Leave shared CONNSYS, PMIC and SCP alone. */
++#include <linux/chopin_headless.h>
++#include <linux/delay.h>
++#include <linux/i2c.h>
++#include <linux/gpio.h>
++#include <linux/gpio/driver.h>
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/string.h>
++#include <linux/of.h>
++#include <linux/of_gpio.h>
++#include <linux/regulator/mt6359p-regulator.h>
++#include <dt-bindings/pinctrl/mt6885-pinfunc.h>
++
++#define DSI0 "/dsi@1400e000"
++#define FP_SPI "/spi1@11010000/fingerprint@0"
++
++static bool md_stopped;
++static bool release_vrf12;
++
++/* MT6359P requests SW_ON for VRF12. No DT users is insufficient proof
++ * that proprietary connectivity firmware can tolerate losing this rail.
++ */
++static int __init chopin_vrf12_setup(char *str)
++{
++	return !kstrtobool(str, &release_vrf12);
++}
++__setup("chopin.vrf12_off=", chopin_vrf12_setup);
++
++static struct device_node *chopin_panel(void)
++{
++	struct device_node *np = of_find_node_by_path(DSI0 "/panel1@0");
++
++	if (np && of_device_is_compatible(np, "k10a_36_02_0a_dsc_vdo,lcm"))
++		return np;
++	of_node_put(np);
++	np = of_find_node_by_path(DSI0 "/panel2@1");
++	if (np && of_device_is_compatible(np, "k10a_42_02_0b_dsc_vdo,lcm"))
++		return np;
++	of_node_put(np);
++	return NULL;
++}
++
++bool chopin_k10a(void)
++{
++	struct device_node *np = chopin_panel();
++
++	if (!np)
++		return false;
++	of_node_put(np);
++	return true;
++}
++
++/* Count even disabled consumers: a bootloader overlay may remap storage.
++ * An unreferenced PMIC node need not have a phandle.
++ */
++static bool dedicated(struct device_node *rail, struct device_node *consumer,
++		      const char *supply)
++{
++	struct device_node *np;
++	struct property *p;
++	bool found = false;
++
++	if (!rail->phandle)
++		return !consumer;
++	if (rail->phandle == (phandle)-1)
++		return false;
++
++	for_each_of_allnodes(np) {
++		for_each_property_of_node(np, p) {
++			size_t n = strlen(p->name);
++			u32 handle;
++
++			if (n < 7 || strcmp(p->name + n - 7, "-supply"))
++				continue;
++			if (of_property_read_u32(np, p->name, &handle) ||
++			    handle != rail->phandle)
++				continue;
++			if (np != consumer || (supply && strcmp(p->name, supply)) ||
++			    p->length != sizeof(__be32)) {
++				of_node_put(np);
++				return false;
++			}
++			found = true;
++		}
++	}
++	return found == !!consumer;
++}
++
++bool chopin_fp_supply(struct device_node *np)
++{
++	struct device_node *fp;
++	bool ok;
++
++	/* mt6360.dtsi has VMC on LDO1. Only the K10A overlay swaps it
++	 * with LDO3. Never infer the function from an LDO number alone.
++	 */
++	if (IS_ENABLED(CONFIG_MTK_FINGERPRINT_SUPPORT) ||
++	    !np->parent || strcmp(np->parent->name, "mt6360_ldo_dts") ||
++	    strcmp(np->name, "ldo1") ||
++	    of_property_match_string(np, "regulator-name", "VFP") != 0 ||
++	    of_property_match_string(np, "regulator-compatible", "LDO1") != 0 ||
++	    !chopin_k10a())
++		return false;
++
++	fp = of_find_node_by_path(FP_SPI);
++	ok = fp && of_device_is_compatible(fp, "goodix,goodix-fp") &&
++		dedicated(np, fp, "vfp-supply");
++	of_node_put(fp);
++	return ok;
++}
++
++void chopin_modem_stopped(void)
++{
++	WRITE_ONCE(md_stopped, true);
++}
++
++bool chopin_unused_supply(struct device_node *np, int id)
++{
++	struct device_node *camera;
++	const char *name;
++	bool ok;
++
++	switch (id) {
++	case MT6359_ID_VCAMIO:
++		if (!np || IS_ENABLED(CONFIG_MTK_IMGSENSOR) ||
++		    IS_ENABLED(CONFIG_MTK_CAM_CAL) || IS_ENABLED(CONFIG_MTK_LENS) ||
++		    of_property_match_string(np, "regulator-name", "vcamio") ||
++		    !chopin_k10a())
++			return false;
++		camera = of_find_node_by_path("/kd_camera_hw1@1a004000");
++		ok = camera && of_device_is_compatible(camera, "mediatek,imgsensor") &&
++			dedicated(np, camera, NULL);
++		of_node_put(camera);
++		return ok;
++	case MT6359_ID_VSIM1:
++	case MT6359_ID_VSIM2:
++		if (IS_ENABLED(CONFIG_SIMTRAY_STATUS) ||
++		    IS_ENABLED(CONFIG_NFC_CHIP_SUPPORT))
++			return false;
++		name = id == MT6359_ID_VSIM1 ? "vsim1" : "vsim2";
++		break;
++	case MT6359_ID_VPA:
++		name = "vpa";
++		break;
++	case MT6359_ID_VRF12:
++		if (!release_vrf12)
++			return false;
++		name = "vrf12";
++		break;
++	default:
++		return false;
++	}
++
++	return np && READ_ONCE(md_stopped) && chopin_md1_is_off() &&
++		of_property_match_string(np, "regulator-name", name) == 0 &&
++		chopin_k10a() && dedicated(np, NULL, NULL);
++}
++
++static int __init match_pio(struct gpio_chip *chip, void *data)
++{
++	return chip->of_node == data;
++}
++
++/* Require both the expected controller and the board-specific pin. Keep
++ * successful requests for the life of the kernel; never pulse a line high.
++ */
++static int __init hold_low(struct gpio_chip *chip, unsigned int pin,
++			   const char *label)
++{
++	int ret;
++
++	if (pin >= chip->ngpio)
++		return -EINVAL;
++	ret = gpio_request_one(chip->base + pin, GPIOF_OUT_INIT_LOW, label);
++	if (ret)
++		pr_warn("chopin: cannot hold %s low (%d)\n", label, ret);
++	return ret;
++}
++
++static bool __init wired(struct gpio_chip *chip, struct device_node *np,
++			 const char *key, unsigned int pin)
++{
++	enum of_gpio_flags flags;
++	int gpio;
++
++	if (!np)
++		return false;
++	gpio = of_get_named_gpio_flags(np, key, 0, &flags);
++	return gpio >= 0 && gpio == chip->base + pin && !flags;
++}
++
++/* GPS, camera and FP describe pinctrl states instead of GPIO specifiers. */
++static void __init hold_state(struct gpio_chip *chip, struct device_node *np,
++			      const char *name, unsigned int pin)
++{
++	struct device_node *state, *pins;
++	char key[24];
++	int index;
++	u32 mux;
++
++	if (!np)
++		return;
++	index = of_property_match_string(np, "pinctrl-names", name);
++	if (index < 0)
++		return;
++	snprintf(key, sizeof(key), "pinctrl-%d", index);
++	state = of_parse_phandle(np, key, 0);
++	if (!state)
++		return;
++	pins = of_get_child_by_name(state, "pins_cmd_dat");
++	if (state->parent == chip->of_node && pins &&
++	    of_property_read_bool(pins, "output-low") &&
++	    !of_property_read_u32(pins, "pinmux", &mux) &&
++	    mux == MTK_PIN_NO(pin))
++		hold_low(chip, pin, name);
++	of_node_put(pins);
++	of_node_put(state);
++}
++
++/* leds-lm36273.c: turn off the backlight and step down VNEG, VPOS,
++ * then bias supply. Never write an ON value into a sleeping chip.
++ */
++static int __init panel_bias_off(struct i2c_client *client)
++{
++	int state, ret;
++
++	state = i2c_smbus_read_byte_data(client, 0x09);
++	if (state < 0)
++		return state;
++	if (state != 0x9e && state != 0x9c && state != 0x98 && state != 0x18)
++		return -EINVAL;
++	ret = i2c_smbus_write_byte_data(client, 0x08, 0);
++	if (ret || state == 0x18)
++		return ret;
++	if (state == 0x9e) {
++		ret = i2c_smbus_write_byte_data(client, 0x09, 0x9c);
++		if (ret)
++			return ret;
++	}
++	if (state != 0x98) {
++		usleep_range(3000, 4000);
++		ret = i2c_smbus_write_byte_data(client, 0x09, 0x98);
++		if (ret)
++			return ret;
++	}
++	return i2c_smbus_write_byte_data(client, 0x09, 0x18);
++}
++
++static void __init shutdown_backlight(void)
++{
++	struct device_node *np;
++	struct i2c_client *client;
++	const char *compat;
++	int ret = -EBUSY;
++
++	/* Only the known K10A address, never the generic bias device at
++	 * 0x3e. No bus scan, no synthetic client and no bound-driver access.
++	 */
++	np = of_find_node_by_path("/i2c6@11F01000/i2c_lcd_bias@11");
++	if (!np)
++		return;
++	if (of_property_read_string(np, "compatible", &compat) ||
++	    strcmp(compat, "mediatek,I2C_LCD_BIAS"))
++		goto out;
++	client = of_find_i2c_device_by_node(np);
++	if (!client)
++		goto out;
++	device_lock(&client->dev);
++	if (device_is_registered(&client->dev) && !client->dev.driver &&
++	    client->addr == 0x11)
++		ret = panel_bias_off(client);
++	device_unlock(&client->dev);
++	if (ret)
++		dev_warn(&client->dev, "headless bias shutdown skipped or failed: %d\n", ret);
++	put_device(&client->dev);
++out:
++	of_node_put(np);
++}
++
++static int __init chopin_hold_outputs(void)
++{
++	struct device_node *np, *other;
++	struct gpio_chip *chip;
++
++	if (!chopin_k10a())
++		return 0;
++	np = of_find_node_by_path("/pinctrl");
++	if (!np || !of_device_is_compatible(np, "mediatek,mt6885-pinctrl")) {
++		of_node_put(np);
++		return 0;
++	}
++	chip = gpiochip_find(np, match_pio);
++	of_node_put(np);
++	if (!chip)
++		return -ENODEV;
++
++	if (!IS_ENABLED(CONFIG_MTK_IMGSENSOR) &&
++	    !IS_ENABLED(CONFIG_MTK_CAM_CAL) && !IS_ENABLED(CONFIG_MTK_LENS)) {
++		/* cust_mt6891_camera.dtsi: only the four wired sensors.
++		 * Leave shared PND and the placeholder cam4 line alone.
++		 */
++		np = of_find_node_by_path("/kd_camera_hw1@1a004000");
++		if (np && of_device_is_compatible(np, "mediatek,imgsensor")) {
++			hold_state(chip, np, "cam0_rst0", 145);
++			hold_state(chip, np, "cam1_rst0", 131);
++			hold_state(chip, np, "cam2_rst0", 130);
++			hold_state(chip, np, "cam3_rst0", 144);
++		}
++		of_node_put(np);
++	}
++	if (!IS_ENABLED(CONFIG_MTK_GPS_SUPPORT) &&
++	    !IS_ENABLED(CONFIG_MTK_COMBO_GPS)) {
++		np = of_find_compatible_node(NULL, NULL, "mediatek,mt6885-gps");
++		hold_state(chip, np, "gps_l1_lna_disable", 162);
++		hold_state(chip, np, "gps_l5_lna_disable", 163);
++		of_node_put(np);
++	}
++	if (!IS_ENABLED(CONFIG_MTK_FINGERPRINT_SUPPORT)) {
++		np = of_find_node_by_path("/fingerprint");
++		if (np && of_device_is_compatible(np, "mediatek,goodix-fp"))
++			hold_state(chip, np, "reset_low", 14);
++		of_node_put(np);
++	}
++	if (!IS_ENABLED(CONFIG_NFC_CHIP_SUPPORT)) {
++		np = of_find_node_by_path("/i2c7@11D03000/st21nfc@08");
++		if (np && of_device_is_compatible(np, "mediatek,nfc") &&
++		    wired(chip, np, "gpio-rst-std", 10))
++			hold_low(chip, 10, "st21nfc-reset");
++		of_node_put(np);
++	}
++	if (!IS_ENABLED(CONFIG_SND_SOC_CS35L41_I2C)) {
++		np = of_find_node_by_path("/i2c6@11F01000/cs35l41@40");
++		other = of_find_node_by_path("/i2c6@11F01000/cs35l41@42");
++		if (np && other && of_device_is_compatible(np, "cirrus,cs35l41") &&
++		    of_device_is_compatible(other, "cirrus,cs35l41") &&
++		    wired(chip, np, "reset-gpio", 30) &&
++		    wired(chip, other, "reset-gpio", 30))
++			hold_low(chip, 30, "cs35l41-reset");
++		of_node_put(other);
++		of_node_put(np);
++	}
++	/* Both K10A panels assert reset before lowering bias enable.
++	 * Do not drive GPIO148 or cut VM18: DVDD is a WL2866D output.
++	 */
++	np = chopin_panel();
++	if (!IS_ENABLED(CONFIG_DRM_PANEL_K10A_36_02_0A_DSC_VDO) &&
++	    !IS_ENABLED(CONFIG_DRM_PANEL_K10A_42_02_0B_DSC_VDO) &&
++	    wired(chip, np, "reset-gpios", 42) &&
++	    wired(chip, np, "bias-gpios", 126) &&
++	    !hold_low(chip, 42, "panel-reset") &&
++	    !hold_low(chip, 126, "panel-bias"))
++		shutdown_backlight();
++	of_node_put(np);
++	return 0;
++}
++/* After GPIO provider probe, before regulator_init_complete (late sync). */
++late_initcall(chopin_hold_outputs);
+diff --git a/drivers/misc/mediatek/eccci/mt6885/md_sys1_platform.c b/drivers/misc/mediatek/eccci/mt6885/md_sys1_platform.c
+index 7b5fb4e..13acd0c 100644
+--- a/drivers/misc/mediatek/eccci/mt6885/md_sys1_platform.c
++++ b/drivers/misc/mediatek/eccci/mt6885/md_sys1_platform.c
+@@ -11,6 +11,7 @@
+  * GNU General Public License for more details.
+  */
+ 
++#include <linux/chopin_headless.h>
+ #include <linux/delay.h>
+ #include <linux/platform_device.h>
+ #include <linux/interrupt.h>
+@@ -784,7 +785,15 @@ int md_start_platform(struct ccci_modem *md)
+ 		/* BROM */
+ 		CCCI_ERROR_LOG(md->index, TAG, "BROM Failed\n");
+ 	}
++#ifdef CONFIG_CHOPIN_HEADLESS
++	/* Preserve vendor shutdown even on a BROM timeout. */
++	if (!md_cd_power_off(md, 0) && !ret && md->index == MD_SYS1 &&
++	    chopin_md1_is_off() &&
++	    !(ccci_read32(infra_ao_base, INFRA_AO_MD_SRCCLKENA) & 0xff))
++		chopin_modem_stopped();
++#else
+ 	md_cd_power_off(md, 0);
++#endif
+ 	return ret;
+ }
+ 
+diff --git a/drivers/regulator/core.c b/drivers/regulator/core.c
+index b2cb4f4..b84fd1c 100644
+--- a/drivers/regulator/core.c
++++ b/drivers/regulator/core.c
+@@ -4527,7 +4527,8 @@ static int __init regulator_late_cleanup(struct device *dev, void *data)
+ 	else
+ 		enabled = 1;
+ 
+-	if (!enabled)
++	/* A failed status read must not trigger a shutdown. */
++	if (!enabled || (IS_ENABLED(CONFIG_CHOPIN_HEADLESS) && enabled < 0))
+ 		goto unlock;
+ 
+ 	if (have_full_constraints()) {
+diff --git a/drivers/regulator/mt6359p-regulator.c b/drivers/regulator/mt6359p-regulator.c
+index 09e049d..cb3ed3b 100644
+--- a/drivers/regulator/mt6359p-regulator.c
++++ b/drivers/regulator/mt6359p-regulator.c
+@@ -12,6 +12,7 @@
+  * GNU General Public License for more details.
+  */
+ 
++#include <linux/chopin_headless.h>
+ #include <linux/interrupt.h>
+ #include <linux/module.h>
+ #include <linux/of_device.h>
+@@ -632,6 +633,17 @@ static int mt6359_regulator_disable(struct regulator_dev *rdev)
+ 	int ret = 0;
+ 
+ 	if (rdev->use_count == 0) {
++#ifdef CONFIG_CHOPIN_HEADLESS
++		/* regulator_late_cleanup holds the regulator mutex. Only
++		 * release a verified camera or stopped modem supply.
++		 * Leave PMIC hardware votes and all other rails untouched.
++		 */
++		if (!rdev->open_count && rdev->constraints &&
++		    !rdev->constraints->always_on && !rdev->constraints->boot_on &&
++		    chopin_unused_supply(rdev->dev.of_node, rdev_get_id(rdev)) &&
++		    regulator_is_enabled_regmap(rdev) > 0)
++			return regulator_disable_regmap(rdev);
++#endif
+ 		dev_notice(&rdev->dev, "%s:%s should not be disable.(use_count=0)\n"
+ 			, __func__
+ 			, rdev->desc->name);
+diff --git a/drivers/regulator/of_regulator.c b/drivers/regulator/of_regulator.c
+index a3bf7c9..8890688 100644
+--- a/drivers/regulator/of_regulator.c
++++ b/drivers/regulator/of_regulator.c
+@@ -10,6 +10,7 @@
+  * (at your option) any later version.
+  */
+ 
++#include <linux/chopin_headless.h>
+ #include <linux/module.h>
+ #include <linux/slab.h>
+ #include <linux/of.h>
+@@ -68,6 +69,14 @@ static void of_get_regulation_constraints(struct device_node *np,
+ 
+ 	constraints->boot_on = of_property_read_bool(np, "regulator-boot-on");
+ 	constraints->always_on = of_property_read_bool(np, "regulator-always-on");
++#ifdef CONFIG_CHOPIN_HEADLESS
++	/* Drop the base DT's inherited VMC constraint only on proven VFP. */
++	if ((constraints->boot_on || constraints->always_on) &&
++	    chopin_fp_supply(np)) {
++		constraints->boot_on = false;
++		constraints->always_on = false;
++	}
++#endif
+ 	if (!constraints->always_on) /* status change should be possible. */
+ 		constraints->valid_ops_mask |= REGULATOR_CHANGE_STATUS;
+ 
+diff --git a/include/linux/chopin_headless.h b/include/linux/chopin_headless.h
+new file mode 100644
+index 0000000..3ec7820
+--- /dev/null
++++ b/include/linux/chopin_headless.h
+@@ -0,0 +1,23 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#ifndef _LINUX_CHOPIN_HEADLESS_H
++#define _LINUX_CHOPIN_HEADLESS_H
++
++#include <linux/types.h>
++
++struct device_node;
++
++#ifdef CONFIG_CHOPIN_HEADLESS
++bool chopin_k10a(void);
++bool chopin_fp_supply(struct device_node *np);
++bool chopin_unused_supply(struct device_node *np, int id);
++bool chopin_md1_is_off(void);
++enum chopin_domain {
++	CHOPIN_IMAGING,
++	CHOPIN_VIDEO,
++	CHOPIN_PANEL,
++};
++bool chopin_media_off(enum chopin_domain domain);
++void chopin_modem_stopped(void);
++#endif
++
++#endif

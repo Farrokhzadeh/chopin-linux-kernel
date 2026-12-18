@@ -4,23 +4,59 @@ Use `CHOPIN_PROFILE=headless make` for a dedicated server without a display or
 cellular service. The compatibility profile keeps the original driver selection.
 Use separate output directories when retaining artifacts for both profiles.
 
-## Kernel policy
+The [configuration fragment](../config/headless.config) is applied to the pinned
+Chopin defconfig before Kconfig resolves dependencies. The effective settings
+appear in `dist/kernel.config`. The profile keeps the vendor kernel release,
+scheduler statistics layout and shared connectivity interfaces. Collection of
+scheduler statistics is off by default in the pinned scheduler.
 
-- The [configuration fragment](../config/headless.config) excludes phone
-  peripherals before Kconfig resolves dependencies. The effective settings
-  appear in `dist/kernel.config`.
-- CCCI retains its vendor first-boot power-down path. Headless mode blocks
-  start and soft-start requests and checks the initial modem clock reference
-  and register mapping before calling the platform shutdown path.
-- The WL2866D driver allows normal regulator cleanup on the first disable.
-  On Chopin the second WL2866D DVDD2 output supplies both panel variants.
-- When the bootloader sets `clk_ignore_unused`, the MT6893 clock code limits
-  cleanup to unclaimed camera timing and sensor interface muxes without
-  children. Critical, prepared, orphaned and protected clocks are excluded.
-- Schedutil waits at least 2 ms between upward frequency changes. This may
-  affect burst latency. Downscaling retains the vendor transition delay.
-  FPSGO releases its frame-related DDR boost request and leaves other
-  bandwidth clients and dynamic memory scaling in control.
+## Boot power policy
+
+The K10A panel nodes identify the board even with the display physically
+disconnected. Hardware actions depend on the live tree, including any overlays
+applied by the bootloader. A missing or mismatched mapping skips the associated
+action. GPIO requests retain ownership until shutdown.
+
+| Hardware | Headless behavior |
+| --- | --- |
+| Modem and SIM | CCCI retains the vendor first-boot shutdown and blocks subsequent starts. VPA and VSIM1/2 become eligible for late cleanup only after a successful boot ROM check, modem power-off, source-clock release and MD1 power status check. |
+| GNSS, NFC and speakers | Hold the two external GNSS amplifier enables low and assert ST21 and shared CS35L41 resets on verified pins. Shared radio power, audio supplies and AP DMA remain under vendor control. |
+| Fingerprint | Assert reset. Drop the inherited MT6360 LDO1 retention flags only when the overlay names it VFP and the Goodix SPI device is its sole supply consumer. An additional storage reference blocks the override. |
+| Display and touch | Skip MediaTek DRM pipeline registration, including DSI and MIPI TX. Assert panel reset before lowering bias enable. For a matching unbound I²C client at 0x11 with a recognized bias state, turn off the backlight and sequence bias down. Leave VM18 and the generic 0x3e client alone. |
+| Cameras | Assert the four sensor resets where the vendor pin states match. Allow cleanup of camera-only VCAMIO and retain normal WL2866D cleanup for sensor and panel supplies. |
+| Media clocks | With `clk_ignore_unused`, inspect only selected TOPCKGEN imaging, video/JPEG and display PWM muxes. Each group requires both SPM status words to show its domains off. Skip prepared, enabled, critical, protected and orphaned clocks. Never walk clock banks inside powered-down engines. |
+
+The MT6359P exception is restricted to unused rails without open regulator
+handles, retention flags or unexpected supply references. It checks the enable
+state and uses the existing regulator operations. PMIC hardware votes, shared
+RF supplies and the charging policy remain under vendor control.
+
+## Runtime policy
+
+- Use tickless idle, MediaTek CPU idle and schedutil. The minimum upward
+  frequency interval is 2 ms. Downscaling retains the vendor delay. Firmware
+  controls deep idle eligibility and all CPU cores remain available.
+- Initialize the MT6893 memory manager in its screen-off state once its QoS
+  and firmware interfaces are ready. Suppress frame and touch boosts while
+  leaving other bandwidth requests and dynamic DRAM scaling intact.
+- Prefer Mali coarse demand. The VPU, MDLA and audio DSP use a 250 ms idle
+  grace period with the vendor job, feature and power reference checks.
+- Omit the phone sensor manager's real-time worker when the sensor stack
+  and both hub transports are excluded. Preserve SCP, SSPM, ADC, battery
+  and thermal monitoring. Periodic low-power diagnostics are off by default.
+  The vendor logger interval and resource ratio controls remain available.
+
+## Optional boot parameters
+
+These options default to off. Leave them unset on a Wi-Fi-only installation
+without a verified local recovery path. Firmware dependencies and access-point
+buffering can affect connectivity.
+
+| Kernel command line | Effect |
+| --- | --- |
+| `chopin.vrf12_off=1` | Include VRF12 in the guarded modem cleanup. The pinned PMIC policy normally requests this rail on. |
+| `chopin.btif_off=1` | Reject BTIF opens before DMA or deep-idle changes. Bluetooth endpoints are already excluded. This additional restriction can affect proprietary WMT transport users. |
+| `cfg80211.chopin_sta_ps=1` | Request station power save when the Wi-Fi driver supplies a power-management callback. The driver can reject the request and userspace can change it later. |
 
 ## Optional full device tree
 
@@ -36,12 +72,11 @@ Only use artifacts listed in the current manifest. To generate the file
 independently, run `./scripts/headless-dtb.sh vendor.dtb headless.dtb`.
 The standalone command requires a new output path, Python 3 and fdtput.
 
-The tool disables selected device nodes and removes the boot-on flag from
-VFP or panel DVDD2 only when their supply references match the known
-consumers. It preserves always-on constraints, regulator providers, shared
-buses and Wi-Fi. Missing references leave supply constraints unchanged.
-The bootloader can apply further DTBO changes. Never pass a bundle, boot
-image or the community overlay to this tool.
+The tool disables selected endpoints and removes boot retention from VFP
+or panel DVDD2 only for known consumers. It preserves always-on properties
+in the output DTB, regulator providers, shared buses, CONNSYS and Wi-Fi.
+The kernel applies its separate VFP checks to the final live tree. Never
+pass a bundle, boot image or community overlay to this tool.
 
 The [kernel-only packaging guide](BOOT-IMAGE.md) preserves the original DTB.
 Using a modified full tree is a separate packaging choice. Keep the original
@@ -49,7 +84,8 @@ kernel and full tree together for rollback.
 
 ## Hardware limits
 
-The profile has not been built or hardware-validated. Driver selection cannot
-establish physical rail current. Vendor radio modules, firmware, shared RF
-supplies and board-specific power domains may remain active. The profile
-does not force shared regulators off, change charging limits or offline cores.
+This revision has no build or hardware validation. A reset asserted by the
+kernel does not establish zero rail current. The bootloader or firmware may
+retain scanout, radio, sensor, microphone bias or accelerator power. Actual
+idle current, domain residency, vendor module compatibility, Wi-Fi reachability
+and the behavior of protected peripherals require verification on the device.

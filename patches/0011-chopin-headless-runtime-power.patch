@@ -1,0 +1,266 @@
+diff --git a/drivers/misc/mediatek/adsp/mt6885/adsp_platform_driver.c b/drivers/misc/mediatek/adsp/mt6885/adsp_platform_driver.c
+index eb8c0a1..e71c21a 100644
+--- a/drivers/misc/mediatek/adsp/mt6885/adsp_platform_driver.c
++++ b/drivers/misc/mediatek/adsp/mt6885/adsp_platform_driver.c
+@@ -113,7 +113,8 @@ int adsp_core0_init(struct adsp_priv *pdata)
+ 	pdata->wq = adsp_wq;
+ 	init_waitqueue_head(&adsp_waitq);
+ 
+-	init_adsp_feature_control(pdata->id, pdata->feature_set, 1100,
++	init_adsp_feature_control(pdata->id, pdata->feature_set,
++				IS_ENABLED(CONFIG_CHOPIN_HEADLESS) ? 250 : 1100,
+ 				adsp_wq,
+ 				adsp_core0_suspend,
+ 				adsp_core0_resume);
+@@ -160,7 +161,8 @@ int adsp_core1_init(struct adsp_priv *pdata)
+ 					     pdata, &adsp_debug_ops);
+ #endif
+ 	pdata->wq = adsp_wq;
+-	init_adsp_feature_control(pdata->id, pdata->feature_set, 900,
++	init_adsp_feature_control(pdata->id, pdata->feature_set,
++				IS_ENABLED(CONFIG_CHOPIN_HEADLESS) ? 250 : 900,
+ 				adsp_wq,
+ 				adsp_core1_suspend,
+ 				adsp_core1_resume);
+diff --git a/drivers/misc/mediatek/apusys/mdla/old_arch/2.1/mdla_main.c b/drivers/misc/mediatek/apusys/mdla/old_arch/2.1/mdla_main.c
+index 3b161cc..ab0bd6c 100644
+--- a/drivers/misc/mediatek/apusys/mdla/old_arch/2.1/mdla_main.c
++++ b/drivers/misc/mediatek/apusys/mdla/old_arch/2.1/mdla_main.c
+@@ -93,7 +93,11 @@ static irqreturn_t mdla_irq1_handler(int irq, void *dev_id);
+  * to support multiple instance (multiple MDLA).
+  */
+ #define MDLA_TIMEOUT_DEFAULT 6000 /* ms */
++#ifdef CONFIG_CHOPIN_HEADLESS
++#define MDLA_POWEROFF_TIME_DEFAULT 250 /* ms after last job */
++#else
+ #define MDLA_POWEROFF_TIME_DEFAULT 2000 /* ms */
++#endif
+ #define MDLA_POLLING_LATENCY (5) /* ms */
+ 
+ 
+diff --git a/drivers/misc/mediatek/apusys/vpu/mt6885/vpu_cfg.h b/drivers/misc/mediatek/apusys/vpu/mt6885/vpu_cfg.h
+index 1ee3418..6f776a1 100644
+--- a/drivers/misc/mediatek/apusys/vpu/mt6885/vpu_cfg.h
++++ b/drivers/misc/mediatek/apusys/vpu/mt6885/vpu_cfg.h
+@@ -52,7 +52,12 @@ bool vpu_is_disabled(struct vpu_device *vd);
+ 
+ /* Time Constrains */
+ #define VPU_CMD_TIMEOUT  (9000)
++#ifdef CONFIG_CHOPIN_HEADLESS
++/* Default idle grace period, ms. Zero means always on. */
++#define VPU_PWR_OFF_LATENCY (250)
++#else
+ #define VPU_PWR_OFF_LATENCY (3000)
++#endif
+ #define WAIT_CMD_LATENCY_US (2000)
+ #define WAIT_CMD_RETRY  (5)
+ #define WAIT_XOS_LATENCY_US (500)
+diff --git a/drivers/misc/mediatek/base/power/cm_mgr_v1/mt6893/mtk_cm_mgr_platform.c b/drivers/misc/mediatek/base/power/cm_mgr_v1/mt6893/mtk_cm_mgr_platform.c
+index 6289345..157f36b 100644
+--- a/drivers/misc/mediatek/base/power/cm_mgr_v1/mt6893/mtk_cm_mgr_platform.c
++++ b/drivers/misc/mediatek/base/power/cm_mgr_v1/mt6893/mtk_cm_mgr_platform.c
+@@ -578,6 +578,8 @@ static int cm_mgr_fb_notifier_callback(struct notifier_block *self,
+ 
+ 	switch (blank) {
+ 	case FB_BLANK_UNBLANK:
++		if (IS_ENABLED(CONFIG_CHOPIN_HEADLESS))
++			break;
+ 		pr_info("#@# %s(%d) SCREEN ON\n", __func__, __LINE__);
+ 		cm_mgr_blank_status = 0;
+ #if defined(CONFIG_MTK_TINYSYS_SSPM_SUPPORT) && defined(USE_CM_MGR_AT_SSPM)
+diff --git a/drivers/misc/mediatek/base/power/cm_mgr_v1/mtk_cm_mgr.c b/drivers/misc/mediatek/base/power/cm_mgr_v1/mtk_cm_mgr.c
+index 2d13672..543f62b 100644
+--- a/drivers/misc/mediatek/base/power/cm_mgr_v1/mtk_cm_mgr.c
++++ b/drivers/misc/mediatek/base/power/cm_mgr_v1/mtk_cm_mgr.c
+@@ -1768,6 +1768,18 @@ int __init cm_mgr_module_init(void)
+ #endif /* DSU_DVFS_ENABLE */
+ #endif /* CONFIG_MTK_TINYSYS_SSPM_SUPPORT */
+ 
++#ifdef CONFIG_CHOPIN_HEADLESS
++	/* No panel to deliver FB_BLANK_POWERDOWN. Release only CM's
++	 * screen-on demand, after its timers, QoS and SSPM are ready.
++	 */
++	cm_mgr_blank_status = 1;
++	cm_mgr_set_dram_level(-1);
++	cm_mgr_dram_opp_base = -1;
++	cm_mgr_perf_platform_set_status(0);
++#if defined(CONFIG_MTK_TINYSYS_SSPM_SUPPORT) && defined(USE_CM_MGR_AT_SSPM)
++	cm_mgr_to_sspm_command(IPI_CM_MGR_BLANK, 1);
++#endif
++#endif
+ 	return 0;
+ }
+ 
+diff --git a/drivers/misc/mediatek/gpu/gpu_mali/mali_valhall/mali-r34p0/drivers/gpu/arm/midgard/backend/gpu/mali_kbase_pm_policy.c b/drivers/misc/mediatek/gpu/gpu_mali/mali_valhall/mali-r34p0/drivers/gpu/arm/midgard/backend/gpu/mali_kbase_pm_policy.c
+index 50510fa..b3c9e6b 100644
+--- a/drivers/misc/mediatek/gpu/gpu_mali/mali_valhall/mali-r34p0/drivers/gpu/arm/midgard/backend/gpu/mali_kbase_pm_policy.c
++++ b/drivers/misc/mediatek/gpu/gpu_mali/mali_valhall/mali-r34p0/drivers/gpu/arm/midgard/backend/gpu/mali_kbase_pm_policy.c
+@@ -53,7 +53,10 @@ void kbase_pm_policy_init(struct kbase_device *kbdev)
+ 	unsigned long flags;
+ 	int i;
+ 
+-	if (of_property_read_string(np, "power_policy", &power_policy_name) == 0) {
++	/* Let the Mali PM state machine power off after the last context. */
++	if (IS_ENABLED(CONFIG_CHOPIN_HEADLESS))
++		default_policy = &kbase_pm_coarse_demand_policy_ops;
++	else if (of_property_read_string(np, "power_policy", &power_policy_name) == 0) {
+ 		for (i = 0; i < ARRAY_SIZE(all_policy_list); i++)
+ 			if (sysfs_streq(all_policy_list[i]->name, power_policy_name)) {
+ 				default_policy = all_policy_list[i];
+diff --git a/drivers/misc/mediatek/lpm/modules/debug/mt6885/mt6885_dbg_lpm_rc_fs.c b/drivers/misc/mediatek/lpm/modules/debug/mt6885/mt6885_dbg_lpm_rc_fs.c
+index ab54ba9..a6ea9bd 100644
+--- a/drivers/misc/mediatek/lpm/modules/debug/mt6885/mt6885_dbg_lpm_rc_fs.c
++++ b/drivers/misc/mediatek/lpm/modules/debug/mt6885/mt6885_dbg_lpm_rc_fs.c
+@@ -571,6 +571,10 @@ int mt6885_dbg_lpm_fs_init(void)
+ 	mtk_lpm_timer_interval_update(&rc_ratio_timer,
+ 				MT6885_LPM_RC_RATIO_DEFAULT);
+ 
++	/* Retain the debug controls, skip periodic resource sampling. */
++	if (IS_ENABLED(CONFIG_CHOPIN_HEADLESS))
++		return 0;
++
+ 	/* enable constraint tracing */
+ 	MT6885_DBG_SMC(MT_SPM_DBG_SMC_UID_RC_TRACE,
+ 			MT_LPM_SMC_ACT_SET, MT_RM_CONSTRAINT_ID_BUS26M, 0);
+diff --git a/drivers/misc/mediatek/lpm/modules/debug/mt6885/mt6885_logger.c b/drivers/misc/mediatek/lpm/modules/debug/mt6885/mt6885_logger.c
+index 3ded74c..b56daba 100644
+--- a/drivers/misc/mediatek/lpm/modules/debug/mt6885/mt6885_logger.c
++++ b/drivers/misc/mediatek/lpm/modules/debug/mt6885/mt6885_logger.c
+@@ -816,9 +816,12 @@ static ssize_t mt6885_logger_debugfs_write(char *FromUserBuf,
+ 		if (!kstrtouint(FromUserBuf, 10, &val)) {
+ 			if (val == 0)
+ 				mtk_lpm_timer_stop(&mt6885_log_timer.tm);
+-			else
++			else {
+ 				mtk_lpm_timer_interval_update(
+ 						&mt6885_log_timer.tm, val);
++				if (IS_ENABLED(CONFIG_CHOPIN_HEADLESS))
++					mtk_lpm_timer_start(&mt6885_log_timer.tm);
++			}
+ 		}
+ 	}
+ 	return sz;
+@@ -898,9 +901,11 @@ int __init mt6885_logger_init(void)
+ 	mt6885_log_timer.tm.timeout = mt6885_log_timer_func;
+ 	mt6885_log_timer.tm.priv = &mt6885_log_timer;
+ 	mtk_lpm_timer_init(&mt6885_log_timer.tm, MTK_LPM_TIMER_REPEAT);
+-	mtk_lpm_timer_interval_update(&mt6885_log_timer.tm,
+-					MT6885_LOG_DEFAULT_MS);
+-	mtk_lpm_timer_start(&mt6885_log_timer.tm);
++	if (!IS_ENABLED(CONFIG_CHOPIN_HEADLESS)) {
++		mtk_lpm_timer_interval_update(&mt6885_log_timer.tm,
++					     MT6885_LOG_DEFAULT_MS);
++		mtk_lpm_timer_start(&mt6885_log_timer.tm);
++	}
+ 
+ 	register_syscore_ops(&mt6885_suspend_save_sleep_info_syscore_ops);
+ 
+diff --git a/drivers/misc/mediatek/performance/fpsgo_v3/fpsgo_main.c b/drivers/misc/mediatek/performance/fpsgo_v3/fpsgo_main.c
+index f6aea73..44be78b 100644
+--- a/drivers/misc/mediatek/performance/fpsgo_v3/fpsgo_main.c
++++ b/drivers/misc/mediatek/performance/fpsgo_v3/fpsgo_main.c
+@@ -878,7 +878,9 @@ static int __init fpsgo_init(void)
+ 	fpsgo_composer_init();
+ 	fpsgo_uboost_init();
+ 
+-	fpsgo_switch_enable(1);
++	/* Leave all callback targets initialized, without starting frame policy. */
++	if (!IS_ENABLED(CONFIG_CHOPIN_HEADLESS))
++		fpsgo_switch_enable(1);
+ 
+ #ifdef CONFIG_CPU_FREQ_GOV_SCHEDUTIL
+ 	cpufreq_notifier_fp = fpsgo_notify_cpufreq;
+diff --git a/drivers/misc/mediatek/performance/tchbst/user/utch.c b/drivers/misc/mediatek/performance/tchbst/user/utch.c
+index 3fb0a66..b6ad73b 100644
+--- a/drivers/misc/mediatek/performance/tchbst/user/utch.c
++++ b/drivers/misc/mediatek/performance/tchbst/user/utch.c
+@@ -131,6 +131,9 @@ int notify_touch(int action)
+ 	int isact = 0;
+ 	ktime_t now, delta;
+ 
++	/* Also cover legacy frame hints from the performance ioctl. */
++	if (IS_ENABLED(CONFIG_CHOPIN_HEADLESS))
++		return 0;
+ 	if (!deboost_when_render && action == 3)
+ 		return ret;
+ 
+diff --git a/drivers/misc/mediatek/sensor/2.0/core/hf_manager.c b/drivers/misc/mediatek/sensor/2.0/core/hf_manager.c
+index 759a6a3..5ab48e9 100644
+--- a/drivers/misc/mediatek/sensor/2.0/core/hf_manager.c
++++ b/drivers/misc/mediatek/sensor/2.0/core/hf_manager.c
+@@ -260,12 +260,24 @@ static void hf_manager_io_interrupt(struct hf_manager *manager,
+ 	hf_manager_sched_sample(manager, timestamp);
+ }
+ 
++/* Keep the exported API and initialized client lists, even when the
++ * profile excludes every phone sensor and both hub transports.
++ */
++static bool hf_disabled(void)
++{
++	return IS_ENABLED(CONFIG_CHOPIN_HEADLESS) &&
++		!IS_ENABLED(CONFIG_MTK_SENSOR_SUPPORT) &&
++		!IS_ENABLED(CONFIG_NANOHUB) && !IS_ENABLED(CONFIG_MTK_SENSORHUB);
++}
++
+ int hf_device_register(struct hf_device *device)
+ {
+ 	struct hf_core *core = &hfcore;
+ 
+ 	INIT_LIST_HEAD(&device->list);
+ 	device->ready = false;
++	if (hf_disabled())
++		return -ENODEV;
+ 	mutex_lock(&core->device_lock);
+ 	list_add(&device->list, &core->device_list);
+ 	mutex_unlock(&core->device_lock);
+@@ -292,6 +304,9 @@ int hf_manager_create(struct hf_device *device)
+ 	uint32_t gain = 0;
+ 	struct hf_manager *manager = NULL;
+ 
++	if (hf_disabled())
++		return -ENODEV;
++
+ 	if (!device || !device->dev_name ||
+ 			!device->support_list || !device->support_size)
+ 		return -EINVAL;
+@@ -1469,6 +1484,8 @@ static int __init hf_manager_init(void)
+ 	struct sched_param param = { .sched_priority = MAX_RT_PRIO / 2 };
+ 
+ 	init_hf_core(&hfcore);
++	if (hf_disabled())
++		return 0;
+ 
+ 	major = register_chrdev(0, "hf_manager", &hf_manager_fops);
+ 	if (major < 0) {
+diff --git a/net/wireless/core.c b/net/wireless/core.c
+index 0e08629..23d7da7 100644
+--- a/net/wireless/core.c
++++ b/net/wireless/core.c
+@@ -47,6 +47,15 @@ static struct dentry *ieee80211_debugfs_dir;
+ /* for the cleanup, scan and event works */
+ struct workqueue_struct *cfg80211_wq;
+ 
++#ifdef CONFIG_CHOPIN_HEADLESS
++/* Opt in per boot. Leave the sole management link at vendor defaults
++ * unless an operator has verified AP buffering and remote reachability.
++ */
++static bool chopin_sta_ps;
++module_param(chopin_sta_ps, bool, 0444);
++MODULE_PARM_DESC(chopin_sta_ps, "Request station power save at registration");
++#endif
++
+ static bool cfg80211_disable_40mhz_24ghz;
+ module_param(cfg80211_disable_40mhz_24ghz, bool, 0644);
+ MODULE_PARM_DESC(cfg80211_disable_40mhz_24ghz,
+@@ -1189,6 +1198,11 @@ static int cfg80211_netdev_notifier_call(struct notifier_block *nb,
+ 			wdev->ps = true;
+ 		else
+ 			wdev->ps = false;
++#ifdef CONFIG_CHOPIN_HEADLESS
++		if (chopin_sta_ps && wdev->iftype == NL80211_IFTYPE_STATION &&
++		    rdev->ops->set_power_mgmt)
++			wdev->ps = true;
++#endif
+ 		/* allow mac80211 to determine the timeout */
+ 		wdev->ps_timeout = -1;
+ 

@@ -21,13 +21,37 @@ if [[ ! -x "$TOOLCHAIN_DIR/bin/clang" ]]; then
         "$TOOLCHAIN_REPO" "$TOOLCHAIN_DIR"
 fi
 
-for patch_file in "$PROJECT_ROOT"/patches/*.patch; do
-    if git -C "$KERNEL_DIR" apply --reverse --check "$patch_file" 2>/dev/null; then
-        printf 'Patch already applied: %s\n' "$(basename "$patch_file")"
-    else
-        git -C "$KERNEL_DIR" apply --check "$patch_file"
-        git -C "$KERNEL_DIR" apply "$patch_file"
+# Later patches can replace earlier hunks (charger policy and clock muxes).
+# Check the applied prefix in reverse on private copies of the affected
+# files. Never reverse a live checkout or write to its index.
+patches=("$PROJECT_ROOT"/patches/*.patch)
+scratch="$(mktemp -d)"
+trap 'rm -rf -- "$scratch"' EXIT
+git -C "$KERNEL_DIR" apply --numstat "${patches[@]}" | cut -f3 | sort -u > "$scratch/paths"
+while IFS= read -r path; do
+    if [[ -f "$KERNEL_DIR/$path" ]]; then
+        mkdir -p "$scratch/$(dirname "$path")"
+        cp -- "$KERNEL_DIR/$path" "$scratch/$path"
     fi
+done < "$scratch/paths"
+
+pending=${#patches[@]}
+for ((i=pending-1; i>=0; i--)); do
+    if git -C "$scratch" apply --reverse "${patches[i]}" 2>/dev/null; then
+        printf 'Patch already applied: %s\n' "$(basename "${patches[i]}")"
+    elif (( pending == i + 1 )); then
+        pending=$i
+    else
+        die "inconsistent patch series at $(basename "${patches[i]}")"
+    fi
+done
+
+# Check the whole series on the copies before modifying kernel sources.
+for patch_file in "${patches[@]}"; do
+    git -C "$scratch" apply "$patch_file"
+done
+for patch_file in "${patches[@]:pending}"; do
+    git -C "$KERNEL_DIR" apply "$patch_file"
 done
 
 printf 'Kernel source: %s (%s)\n' "$KERNEL_DIR" "$actual_commit"
