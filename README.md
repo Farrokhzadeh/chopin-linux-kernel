@@ -28,6 +28,30 @@ Xiaomi modules are deliberately not redistributed here.
 The tested phone used Xiaomi vendor firmware `V14.0.6.0.TKPMIXM` (Android 12)
 and Debian 12. Other vendor releases may expect a different private module ABI.
 
+## Headless power optimization (planned)
+
+The target is a low-power Debian/Docker server configuration that leaves unused
+phone hardware off from boot, or power-gates it automatically when idle.
+Implementation and hardware validation are tracked in
+[issue #7](https://github.com/Farrokhzadeh/chopin-linux-kernel/issues/7).
+
+| Subsystem | Planned policy |
+|---|---|
+| Cellular and SIM | Hardware power-down of unused modem, RF and SIM circuits |
+| Wireless | Disable unused GPS/GNSS, Bluetooth, NFC and FM where fitted; retain working Wi-Fi and shared connectivity infrastructure |
+| Display and input | Disable unused panel, backlight, display paths, touchscreen and fingerprint hardware; retain physical buttons and haptics |
+| Camera and audio | Power down unused sensors, autofocus, ISP, flash, speakers, microphones and audio processing |
+| Sensors | Disable unused motion, light and proximity functions; retain battery, thermal and safety sensors |
+| SoC and kernel | Audit unused clocks, power domains, accelerators and debug overhead; optimize CPU/DRAM idle behavior and Wi-Fi power saving |
+
+Changes must preserve USB/PD charging, battery management, thermal protection,
+UFS storage, Wi-Fi/remote access, proprietary Wi-Fi ABI, container functionality
+and watchdog/recovery. Shared supplies and shutdown dependencies must be checked
+before disabling drivers. Validate each stage against repeatable input-current
+and battery-current measurements, real-device boot tests and a known-good
+rollback path. This is a roadmap, not a claim that these changes are already
+implemented or hardware-tested.
+
 ## Quick build (Debian/Ubuntu)
 
 Install dependencies:
