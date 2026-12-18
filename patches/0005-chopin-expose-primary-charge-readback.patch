@@ -1,0 +1,59 @@
+diff --git a/drivers/misc/mediatek/pmic/mt6360/pmu/mt6360_pmu_chg.c b/drivers/misc/mediatek/pmic/mt6360/pmu/mt6360_pmu_chg.c
+index 5c8fe31..02ae15f 100644
+--- a/drivers/misc/mediatek/pmic/mt6360/pmu/mt6360_pmu_chg.c
++++ b/drivers/misc/mediatek/pmic/mt6360/pmu/mt6360_pmu_chg.c
+@@ -1873,12 +1873,21 @@ static int mt6360_get_ctd_dischg_status(struct charger_device *chg_dev,
+ 	return 0;
+ }
+ 
++/* Expose the existing CHG_EN readback without changing any register. */
++static int mt6360_get_charge_enabled(struct charger_device *chg_dev, bool *en)
++{
++	struct mt6360_pmu_chg_info *mpci = charger_get_data(chg_dev);
++
++	return mt6360_is_charger_enabled(mpci, en);
++}
++
+ static const struct charger_ops mt6360_chg_ops = {
+ 	/* cable plug in/out */
+ 	.plug_in = mt6360_plug_in,
+ 	.plug_out = mt6360_plug_out,
+ 	/* enable */
+ 	.enable = mt6360_enable,
++	.is_enabled = mt6360_get_charge_enabled,
+ 	/* charging current */
+ 	.set_charging_current = mt6360_set_ichg,
+ 	.get_charging_current = mt6360_get_ichg,
+diff --git a/drivers/power/supply/mediatek/charger_ares/mtk_charger.c b/drivers/power/supply/mediatek/charger_ares/mtk_charger.c
+index 91586f2..ded7987 100644
+--- a/drivers/power/supply/mediatek/charger_ares/mtk_charger.c
++++ b/drivers/power/supply/mediatek/charger_ares/mtk_charger.c
+@@ -2620,7 +2620,7 @@ static void charger_update_hold_input(struct charger_manager *info, bool healthy
+ 	struct charger_data *pdata = &info->chg1_data;
+ 	union power_supply_propval val = {0,};
+ 	bool enabled;
+-	u32 limit, min_input;
++	u32 limit, min_input, programmed;
+ 	int vbus;
+ 
+ 	if (!healthy || is_disable_charger() ||
+@@ -2697,6 +2697,19 @@ static void charger_update_hold_input(struct charger_manager *info, bool healthy
+ 		mutex_unlock(&info->pp_lock[MAIN_CHARGER]);
+ 		goto inactive;
+ 	}
++	/* Setting AICR also toggles automatic AICC in the MT6360 driver.
++	 * Do not repeat writes on every poll or undo a lower limit while
++	 * this hold is active.
++	 */
++	if (charger_dev_get_input_current(info->chg1_dev, &programmed)) {
++		mutex_unlock(&info->pp_lock[MAIN_CHARGER]);
++		goto inactive;
++	}
++	if (programmed == limit || (hold_input_active && programmed < limit)) {
++		hold_input_active = true;
++		mutex_unlock(&info->pp_lock[MAIN_CHARGER]);
++		return;
++	}
+ 	hold_input_active = true;
+ 	if (charger_dev_set_input_current(info->chg1_dev, limit)) {
+ 		mutex_unlock(&info->pp_lock[MAIN_CHARGER]);
