@@ -10,6 +10,10 @@ import sys
 import tempfile
 
 source = pathlib.Path(sys.argv[1]) / "drivers/power/supply/mediatek/charger_ares/mtk_charger.c"
+driver = pathlib.Path(sys.argv[1]) / "drivers/misc/mediatek/pmic/mt6360/pmu/mt6360_pmu_chg.c"
+driver_text = driver.read_text()
+assert ".is_enabled = mt6360_get_charge_enabled," in driver_text
+assert "return mt6360_is_charger_enabled(mpci, en);" in driver_text
 body = source.read_text().split("static bool hold_pump_off(", 1)[1].split(
     "static void charger_check_status(", 1)[0]
 stub = r'''
@@ -47,7 +51,7 @@ struct charger_manager {
     struct charger_device *chg1_dev;
 };
 static bool cool_only_zero_fcc, hold_input_active, path, pd, disabled, pump_missing;
-static int vbus, type, icl, writes, last, thermal, read_error, write_error, cool, present, boot;
+static int vbus, type, icl, writes, last, thermal, read_error, write_error, cool, present, boot, programmed, aicr_read_error, primary_read_error;
 static struct charger_device main_dev, pump1, pump2;
 static bool is_disable_charger(void) { return disabled; }
 static int get_boot_mode(void) { return boot; }
@@ -61,12 +65,14 @@ static void put_device(int *p) {}
 static struct charger_device *get_charger_by_name(const char *n) {
     return !strcmp(n,"tertiary_chg") ? (pump_missing ? NULL : &pump1) : &pump2;
 }
-static int charger_dev_is_enabled(struct charger_device *d,bool *e) { *e=d->enabled; return 0; }
+static int charger_dev_is_enabled(struct charger_device *d,bool *e) { if(d==&main_dev && primary_read_error) return -1; *e=d->enabled; return 0; }
 static int charger_dev_is_powerpath_enabled(struct charger_device *d,bool *e) { *e=path; return 0; }
 static int charger_dev_get_min_input_current(struct charger_device *d,u32 *v) { *v=100000; return 0; }
+static int charger_dev_get_input_current(struct charger_device *d,u32 *v) { if (aicr_read_error) return -1; *v=programmed; return 0; }
 static int charger_dev_set_input_current(struct charger_device *d,u32 v) {
     ++writes; last=v;
     if (write_error) { --write_error; return -1; }
+    programmed=v;
     return 0;
 }
 static int power_supply_get_property(void *p,int prop,union power_supply_propval *v) {
@@ -89,7 +95,7 @@ static void reset(void) {
     hold_input_active=pd=disabled=pump_missing=false;
     vbus=5000; type=POWER_SUPPLY_TYPE_USB_HVDCP_3;
     icl=thermal=3000000; writes=last=read_error=write_error=boot=0;
-    cool=present=1;
+    cool=present=1; programmed=100000; aicr_read_error=primary_read_error=0;
     i.cmd_discharging=true; i.data.enable_vote=true;
     i.data.ac_charger_input_current=3000000; i.chr_type=STANDARD_CHARGER;
     i.chg1_data.disable_charging_count=1;
@@ -128,6 +134,8 @@ int main(void) {
     BLOCK(pump1.enabled=true);
     BLOCK(pump2.enabled=true);
     BLOCK(main_dev.enabled=true);
+    BLOCK(primary_read_error=1);
+    BLOCK(aicr_read_error=1);
     BLOCK(pump_missing=true);
     BLOCK(path=false);
     BLOCK(i.force_disable_pp[0]=true);
@@ -146,7 +154,11 @@ int main(void) {
     assert(writes==2 && last==100000 && !hold_input_active);
     reset(); charger_update_hold_input(&i,true);
     charger_update_hold_input(&i,false); assert(last==100000 && !hold_input_active);
-    puts("hold policy checks passed (38 scenarios)");
+    reset(); charger_update_hold_input(&i,true);
+    charger_update_hold_input(&i,true); assert(writes==1);
+    programmed=200000; charger_update_hold_input(&i,true); assert(writes==1);
+    thermal=150000; charger_update_hold_input(&i,true); assert(writes==2 && last==150000);
+    puts("hold policy checks passed");
 }
 '''
 with tempfile.TemporaryDirectory() as td:
