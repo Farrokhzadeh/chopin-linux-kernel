@@ -1,7 +1,6 @@
-# Chopin Docker Kernel
+# Chopin Linux Kernel
 
-Reproducible Linux 4.14 kernel build for the **POCO X3 GT / Redmi Note 10
-Pro 5G** (`chopin`, MediaTek MT6891/MT6893), aimed at Debian 12 and Docker.
+A reproducible ARM64 Linux kernel distribution layer for the **POCO X3 GT / Redmi Note 10 Pro 5G** (`chopin`, MediaTek MT6891/MT6893), designed for Debian 12, container workloads and headless home-server deployments.
 
 > **Thank you to [ChopinKernels](https://github.com/ChopinKernels) for the
 > [original Android 12 kernel source](https://github.com/ChopinKernels/kernel_xiaomi_chopin_android_S).**
@@ -13,7 +12,7 @@ vendor Wi-Fi compatibility and charging-policy patches, enables the required con
 and produces traceable build artifacts. The large kernel tree and proprietary
 Xiaomi modules are deliberately not redistributed here.
 
-## What it provides
+## Features
 
 - Kernel release `4.14.186-ge42bf4992`
 - Docker's generally necessary kernel options
@@ -27,30 +26,6 @@ Xiaomi modules are deliberately not redistributed here.
 
 The tested phone used Xiaomi vendor firmware `V14.0.6.0.TKPMIXM` (Android 12)
 and Debian 12. Other vendor releases may expect a different private module ABI.
-
-## Headless power optimization (planned)
-
-The target is a low-power Debian/Docker server configuration that leaves unused
-phone hardware off from boot, or power-gates it automatically when idle.
-Implementation and hardware validation are tracked in
-[issue #7](https://github.com/Farrokhzadeh/chopin-linux-kernel/issues/7).
-
-| Subsystem | Planned policy |
-|---|---|
-| Cellular and SIM | Hardware power-down of unused modem, RF and SIM circuits |
-| Wireless | Disable unused GPS/GNSS, Bluetooth, NFC and FM where fitted; retain working Wi-Fi and shared connectivity infrastructure |
-| Display and input | Disable unused panel, backlight, display paths, touchscreen and fingerprint hardware; retain physical buttons and haptics |
-| Camera and audio | Power down unused sensors, autofocus, ISP, flash, speakers, microphones and audio processing |
-| Sensors | Disable unused motion, light and proximity functions; retain battery, thermal and safety sensors |
-| SoC and kernel | Audit unused clocks, power domains, accelerators and debug overhead; optimize CPU/DRAM idle behavior and Wi-Fi power saving |
-
-Changes must preserve USB/PD charging, battery management, thermal protection,
-UFS storage, Wi-Fi/remote access, proprietary Wi-Fi ABI, container functionality
-and watchdog/recovery. Shared supplies and shutdown dependencies must be checked
-before disabling drivers. Validate each stage against repeatable input-current
-and battery-current measurements, real-device boot tests and a known-good
-rollback path. This is a roadmap, not a claim that these changes are already
-implemented or hardware-tested.
 
 ## Quick build (Debian/Ubuntu)
 
@@ -100,7 +75,7 @@ CI artifacts are **not directly flashable boot images**. The tested Debian boot
 image uses Android boot header v2 with a separate full DTB and a custom
 ramdisk. See [Boot image packaging](docs/BOOT-IMAGE.md).
 
-## CI/CD
+## Build automation and releases
 
 GitHub Actions runs on every branch push (including merges to `main`), pull
 request and manual run. Non-main branches and pull requests build and verify
@@ -185,6 +160,6 @@ work exists because they published the device kernel source.
 
 Selected repeated QC3 status messages and successful 5 V mode selections are rate-limited, preserving error and state-transition diagnostics. See [Vendor diagnostic volume](docs/VENDOR-LOGGING.md).
 
-## Charging-policy changes
+## Charging policy
 
 The charging-policy patch is intended to make charge-only inhibition and input suspension authoritative for QC3 and PD/PPS policy workers. The main build completed successfully and booted on Chopin on 2026-12-17. Initial 5 V USB hold passed; full QC3/PD/PPS and charging-transition acceptance remains outstanding. See [Charging policy validation](docs/CHARGING-POLICY.md).
