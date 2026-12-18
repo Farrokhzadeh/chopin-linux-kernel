@@ -35,6 +35,28 @@ make -C "$KERNEL_DIR" O="$OUT_DIR" ARCH=arm64 "$KERNEL_DEFCONFIG"
     --set-str LOCALVERSION "-g$KERNEL_COMMIT" \
     --disable LOCALVERSION_AUTO
 
+case "${CHOPIN_PROFILE:-headless}" in
+    headless)
+        # Apply explicit symbols to the vendor defconfig before resolving dependencies.
+        while IFS= read -r entry; do
+            case "$entry" in
+                CONFIG_*=y)
+                    symbol="${entry#CONFIG_}"
+                    "$KERNEL_DIR/scripts/config" --file "$OUT_DIR/.config" --enable "${symbol%=y}"
+                    ;;
+                '# CONFIG_'*' is not set')
+                    symbol="${entry#\# CONFIG_}"
+                    "$KERNEL_DIR/scripts/config" --file "$OUT_DIR/.config" --disable "${symbol% is not set}"
+                    ;;
+            esac
+        done < "$PROJECT_ROOT/config/headless.config"
+        ;;
+    compatibility)
+        "$KERNEL_DIR/scripts/config" --file "$OUT_DIR/.config" --disable CHOPIN_HEADLESS
+        ;;
+    *) die "CHOPIN_PROFILE must be headless or compatibility" ;;
+esac
+
 make -C "$KERNEL_DIR" O="$OUT_DIR" ARCH=arm64 olddefconfig
 "$PROJECT_ROOT/scripts/verify-config.sh" "$OUT_DIR/.config"
 

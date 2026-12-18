@@ -1,0 +1,85 @@
+diff --git a/drivers/misc/mediatek/Kconfig b/drivers/misc/mediatek/Kconfig
+--- a/drivers/misc/mediatek/Kconfig
++++ b/drivers/misc/mediatek/Kconfig
+@@ -9,2 +9,11 @@
+ if MEDIATEK_SOLUTION
++config CHOPIN_HEADLESS
++	bool "Chopin headless server peripheral policy"
++	depends on MACH_MT6893
++	default n
++	help
++	  Keep the cellular modem gated and skip display-specific regulator
++	  retention for headless Chopin deployments. Keep vendor CCCI and
++	  power management infrastructure available.
++
+ config MTK_PLATFORM
+diff --git a/drivers/misc/mediatek/eccci/fsm/ccci_fsm.c b/drivers/misc/mediatek/eccci/fsm/ccci_fsm.c
+--- a/drivers/misc/mediatek/eccci/fsm/ccci_fsm.c
++++ b/drivers/misc/mediatek/eccci/fsm/ccci_fsm.c
+@@ -335,4 +335,10 @@
+ 	unsigned long flags;
+ 
++#ifdef CONFIG_CHOPIN_HEADLESS
++	/* Reject requests before entering STARTING or waking the modem. */
++	fsm_finish_command(ctl, cmd, -1);
++	return;
++#endif
++
+ 	/* 1. state sanity check */
+ 	if (ctl->curr_state == CCCI_FSM_READY)
+diff --git a/drivers/misc/mediatek/eccci/modem_sys1.c b/drivers/misc/mediatek/eccci/modem_sys1.c
+--- a/drivers/misc/mediatek/eccci/modem_sys1.c
++++ b/drivers/misc/mediatek/eccci/modem_sys1.c
+@@ -507,4 +507,7 @@
+ static int md_cd_soft_start(struct ccci_modem *md, unsigned int mode)
+ {
++#ifdef CONFIG_CHOPIN_HEADLESS
++	return -EPERM;
++#endif
+ 	return md_cd_soft_power_on(md, mode);
+ }
+@@ -1496,4 +1499,15 @@
+ 	/* hook up to device */
+ 	plat_dev->dev.platform_data = md;
+ 
++#ifdef CONFIG_CHOPIN_HEADLESS
++	/* The platform probe takes an initial MD clock reference. Run the
++	 * vendor first-boot BROM check and power-off sequence without
++	 * starting the radio firmware; retain the normal PMIC sequencing.
++	 */
++	ret = md_start_platform(md);
++	if (ret)
++		CCCI_ERROR_LOG(md_id, TAG,
++			"headless modem initial power-down returned %d\n", ret);
++#endif
++
+ 	return 0;
+diff --git a/drivers/regulator/wl2866d.c b/drivers/regulator/wl2866d.c
+--- a/drivers/regulator/wl2866d.c
++++ b/drivers/regulator/wl2866d.c
+@@ -51,9 +51,9 @@
+ #define WL2866D_MAX_NUMBER       5
+ 
+-#if defined(CONFIG_DRM_PANEL_K10_42_02_0A_DSC_CMD)
++#if !defined(CONFIG_CHOPIN_HEADLESS) && (defined(CONFIG_DRM_PANEL_K10_42_02_0A_DSC_CMD))
+ static int wl2866d0_dvdd2 = 0;
+ #endif
+ 
+-#if defined(CONFIG_DRM_PANEL_K10A_36_02_0A_DSC_VDO) || defined(CONFIG_DRM_PANEL_K10A_42_02_0B_DSC_VDO)
++#if !defined(CONFIG_CHOPIN_HEADLESS) && (defined(CONFIG_DRM_PANEL_K10A_36_02_0A_DSC_VDO) || defined(CONFIG_DRM_PANEL_K10A_42_02_0B_DSC_VDO))
+ static int wl2866d1_dvdd2 = 0;
+ #endif
+@@ -186,5 +186,5 @@
+ 	int rc;
+ 
+-#if defined(CONFIG_DRM_PANEL_K10_42_02_0A_DSC_CMD)
++#if !defined(CONFIG_CHOPIN_HEADLESS) && (defined(CONFIG_DRM_PANEL_K10_42_02_0A_DSC_CMD))
+ 	const char *str = "wl2866d-dvdd2";
+ 	/*remove wl2866d1-dvdd2 regulator disabled first time*/
+@@ -198,5 +198,5 @@
+ #endif
+ 
+-#if defined(CONFIG_DRM_PANEL_K10A_36_02_0A_DSC_VDO) || defined(CONFIG_DRM_PANEL_K10A_42_02_0B_DSC_VDO)
++#if !defined(CONFIG_CHOPIN_HEADLESS) && (defined(CONFIG_DRM_PANEL_K10A_36_02_0A_DSC_VDO) || defined(CONFIG_DRM_PANEL_K10A_42_02_0B_DSC_VDO))
+ 	const char *str = "wl2866d-dvdd2";
+ 	/*remove wl2866d2-dvdd2 regulator disabled first time*/

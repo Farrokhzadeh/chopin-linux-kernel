@@ -57,6 +57,10 @@ Do **not** put Proton Clang's `bin` directory first in `PATH`. Its old host
 linker cannot read modern glibc RELR sections. The script passes target tools
 explicitly while leaving host utilities on the host toolchain.
 
+For the headless build profile and full vendor device-tree preparation, see
+[Headless configuration](docs/HEADLESS.md). Use `CHOPIN_PROFILE=compatibility`
+to retain the original peripheral configuration.
+
 ## Build outputs
 
 | File | Purpose |
