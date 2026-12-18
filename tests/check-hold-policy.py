@@ -40,21 +40,34 @@ typedef uint32_t u32;
 #define POWER_SUPPLY_TYPE_USB_HVDCP_3 5
 #define POWER_SUPPLY_TYPE_USB_HVDCP_3_PLUS 6
 #define POWER_SUPPLY_TYPE_USB_DCP 7
+#define POWER_SUPPLY_TYPE_USB_PD 8
+#define MTK_PD_CONNECT_PE_READY_SNK 2
+#define MTK_PD_CONNECT_PE_READY_SNK_PD30 3
+#define MTK_PD_CONNECT_PE_READY_SNK_APDO 4
+#define EINVAL 22
+#define atomic_read(x) (*(x))
 union power_supply_propval { int intval; };
 struct charger_device { int dev; bool enabled; };
 struct charger_data { int disable_charging_count, thermal_input_current_limit, input_current_limit_by_aicl; };
 struct charger_manager {
     struct charger_data chg1_data;
-    struct { bool enable_vote; u32 ac_charger_input_current, max_dmivr_charger_current; } data;
+    struct { bool enable_vote; u32 ac_charger_input_current, max_dmivr_charger_current, pd_charger_current; } data;
     struct { bool disable_charger; } sc;
     bool cmd_discharging, is_input_suspend, can_charging, water_detected;
     bool dcp_confirmed, enable_dynamic_mivr, safety_timeout, vbusov_stat, force_disable_pp[1];
-    int effective_fcc, temp_level, system_temp_level, chr_type, pp_lock[1];
+    int pd_type, effective_fcc, temp_level, system_temp_level, chr_type, pp_lock[1];
     int *thermal_mitigation_dcp;
     void *main_psy, *usb_psy, *battery_psy;
     struct charger_device *chg1_dev;
 };
-static bool cool_only_zero_fcc, hold_input_active, path, pd, disabled, pump_missing, qc_hold_ready;
+static bool cool_only_zero_fcc, hold_input_active, hold_input_pd, path, pd, disabled, pump_missing, qc_hold_ready;
+static int hold_pd_epoch, contract_mv, contract_ma, contract_error;
+struct tcpc_device { int dev; };
+static struct tcpc_device port;
+static struct tcpc_device *tcpc_dev_get_by_name(const char *name) { return &port; }
+static int tcpm_inquire_pd_contract(struct tcpc_device *port, int *mv, int *ma) {
+    *mv=contract_mv; *ma=contract_ma; return contract_error;
+}
 static int vbus, type, icl, writes, last, thermal, read_error, write_error, cool, present, boot, programmed, aicr_read_error, primary_read_error;
 static struct charger_device main_dev, pump1, pump2;
 enum { CP_STATE_ENTRY, CP_STATE_SW_ENTRY, CP_STATE_DISCONNECT, CP_STATE_STOP_CHARGE, CP_STATE_FLASH2_TUNE };
@@ -103,17 +116,19 @@ static void reset(void) {
     memset(&i,0,sizeof(i));
     main_dev.enabled=pump1.enabled=pump2.enabled=false;
     cool_only_zero_fcc=path=qc_hold_ready=true;
-    hold_input_active=pd=disabled=pump_missing=false;
+    hold_input_active=hold_input_pd=pd=disabled=pump_missing=false;
+    contract_mv=5000; contract_ma=3000; contract_error=0;
     vbus=5000; type=POWER_SUPPLY_TYPE_USB_HVDCP_3;
     icl=thermal=3000000; writes=last=read_error=write_error=boot=0;
     cool=present=1; programmed=100000; aicr_read_error=primary_read_error=0;
     i.cmd_discharging=true; i.data.enable_vote=true;
-    i.data.ac_charger_input_current=3000000; i.chr_type=STANDARD_CHARGER;
+    i.data.ac_charger_input_current=i.data.pd_charger_current=3000000; i.chr_type=STANDARD_CHARGER;
     i.chg1_data.disable_charging_count=1;
     i.chg1_data.thermal_input_current_limit=i.chg1_data.input_current_limit_by_aicl=-1;
     i.thermal_mitigation_dcp=&icl;
     i.main_psy=i.usb_psy=i.battery_psy=&i; i.chg1_dev=&main_dev;
 }
+#define FIXED_PD pd=true;type=POWER_SUPPLY_TYPE_USB_PD;i.pd_type=MTK_PD_CONNECT_PE_READY_SNK_PD30
 #define BLOCK(expr) do { reset(); expr; charger_update_hold_input(&i,true); assert(writes==0); } while(0)
 #define CAP(expr,expected) do { reset(); expr; charger_update_hold_input(&i,true); assert(writes==1 && last==expected); } while(0)
 int main(void) {
@@ -141,6 +156,30 @@ int main(void) {
     BLOCK(i.vbusov_stat=true);
     BLOCK(i.sc.disable_charger=true);
     BLOCK(pd=true);
+    CAP(FIXED_PD,1500000);
+    CAP(FIXED_PD;contract_ma=1000,1000000);
+    CAP(FIXED_PD;i.data.pd_charger_current=1200000,1200000);
+    CAP(FIXED_PD;thermal=900000,900000);
+    CAP(FIXED_PD;i.chg1_data.input_current_limit_by_aicl=800000,800000);
+    CAP(FIXED_PD;i.chg1_data.thermal_input_current_limit=700000,700000);
+    CAP(FIXED_PD;i.enable_dynamic_mivr=true;i.data.max_dmivr_charger_current=1200000,1200000);
+    BLOCK(FIXED_PD;contract_error=-1);
+    BLOCK(FIXED_PD;contract_mv=9000);
+    BLOCK(FIXED_PD;contract_ma=0);
+    BLOCK(FIXED_PD;i.pd_type=MTK_PD_CONNECT_PE_READY_SNK_APDO);
+    BLOCK(FIXED_PD;i.is_input_suspend=true);
+    BLOCK(FIXED_PD;pump1.enabled=true);
+    BLOCK(FIXED_PD;i.safety_timeout=true);
+    BLOCK(FIXED_PD;thermal=0);
+    reset(); FIXED_PD; charger_update_hold_input(&i,true);
+    assert(writes==1 && last==1500000 && hold_input_pd);
+    programmed=100000; charger_update_hold_input(&i,true); assert(writes==1);
+    ++hold_pd_epoch; charger_update_hold_input(&i,true);
+    assert(writes==2 && last==100000 && !hold_input_active);
+    charger_update_hold_input(&i,true); assert(writes==3 && last==1500000);
+    contract_ma=900; charger_update_hold_input(&i,true); assert(last==900000);
+    contract_error=-1; charger_update_hold_input(&i,true);
+    assert(last==100000 && !hold_input_active);
     BLOCK(qc_hold_ready=false);
     CAP(qc_hold_ready=false;type=POWER_SUPPLY_TYPE_USB_DCP;i.dcp_confirmed=true,500000);
     BLOCK(disabled=true);
@@ -187,7 +226,7 @@ int main(void) {
     assert(!cp_hold_ready(true,0,0)); pm_state.bq2597x.vbus_volt=5000;
     charging_allowed=true; assert(!cp_hold_ready(true,0,0)); charging_allowed=false;
     pm_state.usb_present=0; assert(!cp_hold_ready(true,0,0));
-    puts("hold policy and QC readiness checks passed");
+    puts("hold policy, fixed PD and QC readiness checks passed");
 }
 '''
 with tempfile.TemporaryDirectory() as td:
@@ -197,3 +236,6 @@ with tempfile.TemporaryDirectory() as td:
     subprocess.run(["cc", "-std=c99", "-Wall", "-Wextra", "-Wno-unused-parameter",
                     "-Werror", str(c), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
+
+# Keep the PDC regression in the existing CI test entrypoint.
+subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name("check-pdc-cache.py")), sys.argv[1]], check=True)
