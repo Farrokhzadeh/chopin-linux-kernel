@@ -1,0 +1,47 @@
+diff --git a/drivers/misc/mediatek/leds/leds-mtk-disp.c b/drivers/misc/mediatek/leds/leds-mtk-disp.c
+index 4cfe237..84c03df 100755
+--- a/drivers/misc/mediatek/leds/leds-mtk-disp.c
++++ b/drivers/misc/mediatek/leds/leds-mtk-disp.c
+@@ -193,6 +193,9 @@ int setMaxBrightness(char *name, int percent, bool enable)
+ 	struct mtk_led_data *led_dat;
+ 		int max_l = 0, index = -1, limit_l = 0, cur_l = 0;
+ 
++	if (IS_ENABLED(CONFIG_CHOPIN_HEADLESS))
++		return 0;
++
+ 	index = getLedDespIndex(name);
+ 	if (index < 0) {
+ 		pr_notice("can not find leds by led_desp %s", name);
+@@ -231,6 +234,9 @@ int mt_leds_brightness_set(char *name, int level)
+ 	struct mtk_led_data *led_dat;
+ 	int index, led_Level;
+ 
++	if (IS_ENABLED(CONFIG_CHOPIN_HEADLESS))
++		return 0;
++
+ 	index = getLedDespIndex(name);
+ 	if (index < 0) {
+ 		pr_notice("can not find leds by led_desp %s", name);
+@@ -513,6 +519,12 @@ static int __init mtk_leds_init(void)
+ {
+ 	int ret;
+ 
++	/* Keep the AAL, thermal and charger APIs linked. Without a probe,
++	 * lcd_brightness stays at zero and there is no LED table to update.
++	 */
++	if (IS_ENABLED(CONFIG_CHOPIN_HEADLESS))
++		return 0;
++
+ 	pr_info("Leds init");
+ 	ret = platform_driver_register(&mtk_disp_leds_driver);
+ 
+@@ -526,7 +538,8 @@ static int __init mtk_leds_init(void)
+ 
+ static void __exit mtk_leds_exit(void)
+ {
+-	platform_driver_unregister(&mtk_disp_leds_driver);
++	if (!IS_ENABLED(CONFIG_CHOPIN_HEADLESS))
++		platform_driver_unregister(&mtk_disp_leds_driver);
+ }
+ 
+ /* delay leds init, for (1)display has delayed to use clock upstream.
