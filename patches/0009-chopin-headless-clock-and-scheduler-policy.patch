@@ -1,0 +1,136 @@
+diff --git a/drivers/clk/clk.c b/drivers/clk/clk.c
+--- a/drivers/clk/clk.c
++++ b/drivers/clk/clk.c
+@@ -817,7 +817,32 @@
+ 	struct clk_core *core;
+ #endif
+ 
+-	if (clk_ignore_unused) {
++	if (clk_ignore_unused) {
++#if defined(CONFIG_CHOPIN_HEADLESS) && defined(CONFIG_COMMON_CLK_MT6893)
++		/* Only touch unclaimed top-level camera timing muxes.
++		 * Never descend into powered-off peripheral register banks.
++		 */
++		static const char * const names[] = {
++			"camtg_sel", "camtg2_sel", "camtg3_sel",
++			"camtg4_sel", "camtg5_sel", "camtg6_sel",
++			"seninf_sel", "seninf1_sel", "seninf2_sel", "seninf3_sel",
++		};
++		unsigned int i;
++
++		clk_prepare_lock();
++		for (i = 0; i < ARRAY_SIZE(names); i++) {
++			core = clk_core_lookup(names[i]);
++			if (!core || core->orphan || core->prepare_count ||
++			    !hlist_empty(&core->children) ||
++			    (core->flags & (CLK_IGNORE_UNUSED | CLK_IS_CRITICAL |
++					    CLK_OPS_PARENT_ENABLE)))
++				continue;
++			clk_disable_unused_subtree(core);
++		}
++		clk_prepare_unlock();
++		pr_info("clk: headless camera clock cleanup complete, retaining other clocks\n");
++		return 0;
++#endif
+ 		pr_warn("clk: Not disabling unused clocks\n");
+ 		return 0;
+ 	}
+diff --git a/drivers/misc/mediatek/eccci/mt6885/md_sys1_platform.c b/drivers/misc/mediatek/eccci/mt6885/md_sys1_platform.c
+--- a/drivers/misc/mediatek/eccci/mt6885/md_sys1_platform.c
++++ b/drivers/misc/mediatek/eccci/mt6885/md_sys1_platform.c
+@@ -52,7 +52,10 @@
+ #include <devapc_public.h>
+ #include "ccci_fsm.h"
+ 
+-static struct ccci_clk_node clk_table[] = {
++#ifdef CONFIG_CHOPIN_HEADLESS
++static bool headless_md_clk_acquired;
++#endif
++static struct ccci_clk_node clk_table[] = {
+ 	{ NULL, "scp-sys-md1-main"},
+ 	{ NULL, "infra-dpmaif-clk"},
+ 	{ NULL, "infra-dpmaif-blk-clk"},
+@@ -270,7 +273,10 @@
+ 		if (clk_table[0].clk_ref) {
+ 			CCCI_BOOTUP_LOG(dev_cfg->index, TAG,
+ 				"dummy md sys clk\n");
+-			retval = clk_prepare_enable(clk_table[0].clk_ref);
++			retval = clk_prepare_enable(clk_table[0].clk_ref);
++#ifdef CONFIG_CHOPIN_HEADLESS
++			headless_md_clk_acquired = !retval;
++#endif
+ 			if (retval)
+ 				CCCI_ERROR_LOG(dev_cfg->index, TAG,
+ 					"error: enable mtcmos: ret: %d\n",
+@@ -741,7 +747,15 @@
+ 	int timeout = 100; /* 100 * 20ms = 2s */
+ 	int ret = -1;
+ 
+-	if ((md->per_md_data.config.setting&MD_SETTING_FIRST_BOOT) == 0)
++#ifdef CONFIG_CHOPIN_HEADLESS
++	/* Probe may have failed to map the infrastructure registers or
++	 * acquire the dummy reference. Never release an unowned clock.
++	 */
++	if (!infra_ao_base || !headless_md_clk_acquired)
++		return -ENODEV;
++	headless_md_clk_acquired = false;
++#endif
++	if ((md->per_md_data.config.setting&MD_SETTING_FIRST_BOOT) == 0)
+ 		return 0;
+ 
+ 	while (timeout > 0) {
+diff --git a/kernel/sched/cpufreq_schedutil.c b/kernel/sched/cpufreq_schedutil.c
+--- a/kernel/sched/cpufreq_schedutil.c
++++ b/kernel/sched/cpufreq_schedutil.c
+@@ -817,7 +817,14 @@
+ 	}
+ 
+ 	tunables->up_rate_limit_us = cpufreq_policy_transition_delay_us(policy);
+-	tunables->down_rate_limit_us = cpufreq_policy_transition_delay_us(policy);
++	tunables->down_rate_limit_us = cpufreq_policy_transition_delay_us(policy);
++#ifdef CONFIG_CHOPIN_HEADLESS
++	/* Coalesce short bursts without delaying downscaling. Respect
++	 * larger hardware transition delays and userspace overrides.
++	 */
++	tunables->up_rate_limit_us =
++		max_t(unsigned int, tunables->up_rate_limit_us, 2000U);
++#endif
+ 
+ 	policy->governor_data = sg_policy;
+ 	sg_policy->tunables = tunables;
+diff --git a/drivers/misc/mediatek/performance/fpsgo_v3/fbt/platform/mt6893/fbt_cpu_platform.c b/drivers/misc/mediatek/performance/fpsgo_v3/fbt/platform/mt6893/fbt_cpu_platform.c
+--- a/drivers/misc/mediatek/performance/fpsgo_v3/fbt/platform/mt6893/fbt_cpu_platform.c
++++ b/drivers/misc/mediatek/performance/fpsgo_v3/fbt/platform/mt6893/fbt_cpu_platform.c
+@@ -44,8 +44,12 @@
+ 	}
+ }
+ 
+-void fbt_boost_dram(int boost)
+-{
++void fbt_boost_dram(int boost)
++{
++#ifdef CONFIG_CHOPIN_HEADLESS
++	/* Frame rendering must not request the top DDR operating point. */
++	boost = 0;
++#endif
+ 	if (!pm_qos_request_active(&dram_req)) {
+ 		fbt_reg_dram_request(1);
+ 		if (!pm_qos_request_active(&dram_req)) {
+diff --git a/drivers/misc/mediatek/performance/fpsgo_v3/fbt/platform/mt6885/fbt_cpu_platform.c b/drivers/misc/mediatek/performance/fpsgo_v3/fbt/platform/mt6885/fbt_cpu_platform.c
+--- a/drivers/misc/mediatek/performance/fpsgo_v3/fbt/platform/mt6885/fbt_cpu_platform.c
++++ b/drivers/misc/mediatek/performance/fpsgo_v3/fbt/platform/mt6885/fbt_cpu_platform.c
+@@ -44,8 +44,12 @@
+ 	}
+ }
+ 
+-void fbt_boost_dram(int boost)
+-{
++void fbt_boost_dram(int boost)
++{
++#ifdef CONFIG_CHOPIN_HEADLESS
++	/* Frame rendering must not request the top DDR operating point. */
++	boost = 0;
++#endif
+ 	if (!pm_qos_request_active(&dram_req)) {
+ 		fbt_reg_dram_request(1);
+ 		if (!pm_qos_request_active(&dram_req)) {

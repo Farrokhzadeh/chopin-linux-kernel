@@ -42,11 +42,11 @@ case "${CHOPIN_PROFILE:-headless}" in
             case "$entry" in
                 CONFIG_*=y)
                     symbol="${entry#CONFIG_}"
-                    "$KERNEL_DIR/scripts/config" --file "$OUT_DIR/.config" --enable "${symbol%=y}"
+                    "$KERNEL_DIR/scripts/config" --file "$OUT_DIR/.config" --keep-case --enable "${symbol%=y}"
                     ;;
                 '# CONFIG_'*' is not set')
                     symbol="${entry#\# CONFIG_}"
-                    "$KERNEL_DIR/scripts/config" --file "$OUT_DIR/.config" --disable "${symbol% is not set}"
+                    "$KERNEL_DIR/scripts/config" --file "$OUT_DIR/.config" --keep-case --disable "${symbol% is not set}"
                     ;;
             esac
         done < "$PROJECT_ROOT/config/headless.config"
