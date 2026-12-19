@@ -30,6 +30,7 @@ make -C "$KERNEL_DIR" O="$OUT_DIR" ARCH=arm64 "$KERNEL_DEFCONFIG"
     --enable CGROUP_PERF \
     --enable FUSE_FS \
     --set-str CMDLINE 'systemd.unified_cgroup_hierarchy=0' \
+    --disable CMDLINE_FROM_BOOTLOADER \
     --enable CMDLINE_EXTEND \
     --disable CMDLINE_FORCE \
     --set-str LOCALVERSION "-g$KERNEL_COMMIT" \

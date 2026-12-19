@@ -10,11 +10,17 @@ mkdir -p "$WORK_ROOT"
 if [[ ! -d "$KERNEL_DIR/.git" ]]; then
     git clone --depth 1 --single-branch --branch "$KERNEL_BRANCH" \
         "$KERNEL_REPO" "$KERNEL_DIR"
+    # A shallow clone contains only the branch tip. If upstream advances,
+    # fetch the locked source in the new clone only. Never reset a worktree.
+    if [[ "$(git -C "$KERNEL_DIR" rev-parse HEAD)" != "$KERNEL_REVISION" ]]; then
+        git -C "$KERNEL_DIR" fetch --no-tags --depth 1 origin "$KERNEL_REVISION"
+        git -C "$KERNEL_DIR" checkout --detach "$KERNEL_REVISION"
+    fi
 fi
 
-actual_commit="$(git -C "$KERNEL_DIR" rev-parse --short="${#KERNEL_COMMIT}" HEAD)"
-[[ "$actual_commit" == "$KERNEL_COMMIT" ]] || \
-    die "kernel HEAD is $actual_commit; expected $KERNEL_COMMIT"
+actual_commit="$(git -C "$KERNEL_DIR" rev-parse HEAD)"
+[[ "$actual_commit" == "$KERNEL_REVISION" ]] || \
+    die "kernel HEAD is $actual_commit; expected $KERNEL_REVISION"
 
 if [[ ! -x "$TOOLCHAIN_DIR/bin/clang" ]]; then
     git clone --depth 1 --single-branch --branch "$TOOLCHAIN_BRANCH" \
@@ -27,6 +33,8 @@ fi
 patches=("$PROJECT_ROOT"/patches/*.patch)
 scratch="$(mktemp -d)"
 trap 'rm -rf -- "$scratch"' EXIT
+# Isolate git apply even when TMPDIR is inside another Git checkout.
+git -C "$scratch" init --quiet
 git -C "$KERNEL_DIR" apply --numstat "${patches[@]}" | cut -f3 | sort -u > "$scratch/paths"
 while IFS= read -r path; do
     if [[ -f "$KERNEL_DIR/$path" ]]; then

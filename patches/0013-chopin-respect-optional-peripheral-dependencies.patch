@@ -1,0 +1,98 @@
+diff --git a/drivers/misc/et7480.c b/drivers/misc/et7480.c
+index b4e4739..93f57c8 100644
+--- a/drivers/misc/et7480.c
++++ b/drivers/misc/et7480.c
+@@ -133,6 +133,13 @@ enum SWITCH_STATUS et7480_get_switch_mode(void);
+ extern void accdet_eint_callback_wrapper(unsigned int plug_status);
+ static void dump_register(void);
+ 
++/* USB routing and the TCPC notifier also run without headset detection. */
++static void et7480_notify_accdet(unsigned int plug_status)
++{
++	if (IS_REACHABLE(CONFIG_MTK_ACCDET))
++		accdet_eint_callback_wrapper(plug_status);
++}
++
+ static void et7480_usbc_update_settings(struct et7480_priv *et_priv,
+ 		u32 switch_control, u32 switch_enable)
+ {
+@@ -246,7 +253,7 @@ static int et7480_tcpc_event_changed(struct notifier_block *nb,
+ 			} else {
+ 				mod_timer(&et7480_enable_timer, jiffies + (int)(0.2 * HZ));
+ 				pr_info("%s: et7480 delay 200ms \n", __func__);
+-				accdet_eint_callback_wrapper(1);
++				et7480_notify_accdet(1);
+ 			}
+ 		} else if (noti->typec_state.old_state == TYPEC_ATTACHED_AUDIO &&
+ 			noti->typec_state.new_state == TYPEC_UNATTACHED) {
+@@ -263,7 +270,7 @@ static int et7480_tcpc_event_changed(struct notifier_block *nb,
+ 			}
+ 			pinctrl_select_state(et_priv->uart_en_gpio_pinctrl,
+ 						et_priv->pinctrl_state_enable);
+-			accdet_eint_callback_wrapper(0);
++			et7480_notify_accdet(0);
+ 		} else if (noti->typec_state.old_state == TYPEC_UNATTACHED &&
+ 			noti->typec_state.new_state != TYPEC_ATTACHED_AUDIO) {
+ 			if (et7480_get_switch_mode() != SWITCH_STATUS_USB_MODE) {
+@@ -682,9 +689,9 @@ static void et7480_enable_switch_work_callback(struct work_struct *work)
+ 		/* Enable Bit 1, Enable Mic <---> SBU2 Switch */
+ 		regmap_write(global_et7480_data->regmap, ET7480_SWITCH_SETTINGS, switch_setting | (1 << 1));
+ 	}
+-	if (global_et7480_data->dio4480){
+-	mdelay(20);
+-	accdet_eint_callback_wrapper(1);
++	if (global_et7480_data->dio4480 && IS_REACHABLE(CONFIG_MTK_ACCDET)) {
++		mdelay(20);
++		et7480_notify_accdet(1);
+ 	}
+ 	dump_register();
+ }
+@@ -725,7 +732,7 @@ static void et7480_delay_init_work_callback(struct work_struct *work)
+ 			regmap_write(global_et7480_data->regmap, ET7480_SWITCH_CONTROL, 0x00);
+ 			regmap_write(global_et7480_data->regmap, ET7480_FUNCTION_ENABLE, 0x49);
+ 			mod_timer(&et7480_enable_timer, jiffies + (int)(0.2 * HZ));
+-			accdet_eint_callback_wrapper(1);
++			et7480_notify_accdet(1);
+ 			}
+ 		}
+ 
+diff --git a/drivers/misc/mediatek/Makefile b/drivers/misc/mediatek/Makefile
+index e4fb117..449c935 100644
+--- a/drivers/misc/mediatek/Makefile
++++ b/drivers/misc/mediatek/Makefile
+@@ -71,7 +71,7 @@ obj-$(CONFIG_MTPROF)	+= mtprof/
+ obj-$(CONFIG_MEDIATEK_SOLUTION) += sched/
+ obj-$(CONFIG_MTK_FREQ_HOPPING) += freqhopping/
+ obj-$(CONFIG_MTK_GPU_SUPPORT) += gpu/
+-obj-y += cameraisp/
++obj-$(CONFIG_MTK_CAMERA_ISP) += cameraisp/
+ obj-$(CONFIG_MTK_IMGSENSOR) += imgsensor/src/
+ obj-$(CONFIG_MTK_CAM_CAL) += cam_cal/src/
+ obj-$(CONFIG_MTK_LENS)   += lens/
+diff --git a/drivers/misc/mediatek/cameraisp/Kconfig b/drivers/misc/mediatek/cameraisp/Kconfig
+index 8f9003a..4074e3d 100644
+--- a/drivers/misc/mediatek/cameraisp/Kconfig
++++ b/drivers/misc/mediatek/cameraisp/Kconfig
+@@ -1,5 +1,7 @@
+ config MTK_CAMERA_ISP
+ 	bool "Camera ISP Driver Support"
++	# MT6893 uses the MT6885 ISP, which calls Switch_Tg_For_Stagger in seninf.o.
++	depends on !MACH_MT6893 || MTK_IMGSENSOR
+ 	default y
+ 	help
+ 	  Enable to build various camera isp drivers
+diff --git a/drivers/misc/mediatek/thermal/Makefile b/drivers/misc/mediatek/thermal/Makefile
+index 42a448a..52bc1a3 100644
+--- a/drivers/misc/mediatek/thermal/Makefile
++++ b/drivers/misc/mediatek/thermal/Makefile
+@@ -47,7 +47,10 @@ ifeq ($(CONFIG_MTK_LEDS), y)
+      #obj-$(CONFIG_THERMAL) += mtk_cooler_backlight.o
+     obj-$(CONFIG_THERMAL) += mtk_cooler_backlight_cus.o
+ endif
++# The cooler calls flashlight-core directly. RT_FLASHLIGHT is a separate API.
++ifeq ($(CONFIG_MTK_FLASHLIGHT),y)
+ obj-$(CONFIG_THERMAL) += mtk_cooler_flashlight_cus.o
++endif
+ obj-$(CONFIG_THERMAL) += mtk_cooler_kshutdown.o
+ #obj-$(CONFIG_THERMAL) += mtk_cooler_spkrvol.o
+ #obj-$(CONFIG_THERMAL) += mtk_cooler_dropcall.o

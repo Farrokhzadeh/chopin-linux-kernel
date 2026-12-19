@@ -1,7 +1,9 @@
 # Reproducible inputs. This file is sourced by the build scripts.
 KERNEL_REPO=https://github.com/ChopinKernels/kernel_xiaomi_chopin_android_S.git
 KERNEL_BRANCH=S
-KERNEL_COMMIT=e42bf4992
+KERNEL_REVISION=e42bf49925bc0eb8460d844823a1a06f10311fb9
+# Preserve the nine-character suffix expected by the stock Wi-Fi modules.
+KERNEL_COMMIT=${KERNEL_REVISION:0:9}
 KERNEL_DEFCONFIG=chopin_user_defconfig
 KERNEL_RELEASE=4.14.186-ge42bf4992
 
