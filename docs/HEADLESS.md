@@ -10,6 +10,44 @@ appear in `dist/kernel.config`. The profile keeps the vendor kernel release,
 scheduler statistics layout and shared connectivity interfaces. Collection of
 scheduler statistics is off by default in the pinned scheduler.
 
+## Accelerator and radio build switches
+
+The headless profile skips Mali probe, prevents APUSYS userspace opens,
+skips VPU and MDLA startup together and skips both ADSP cores. Driver
+symbols remain linked. The APU power controller, middleware registration,
+EDMA, GPU frequency controller and shared clock infrastructure remain
+available to vendor kernel clients. These changes prevent Linux workloads
+from starting the engines. Bootloader or firmware power votes may persist.
+
+Each switch accepts 1 (disable), 0 (retain), or auto (the default below).
+The compatibility profile ignores these switches. Use the same environment
+for standalone configuration verification. Run `bash tests/headless-power.sh`
+to check the switch combinations.
+
+| Variable | Default | Behavior when set to 1 |
+| --- | --- | --- |
+| CHOPIN_DISABLE_MALI | 1 | Reject kbase probe before GPU initialization |
+| CHOPIN_DISABLE_APU | 1 | Reject APUSYS userspace opens and skip MDLA/VPU init |
+| CHOPIN_DISABLE_ADSP | 1 | Skip ADSP registration and firmware start, reject feature requests |
+| CHOPIN_DISABLE_VRF12 | 0 | Request guarded VRF12 cleanup through the existing boot option |
+| CHOPIN_DISABLE_BT | 0 | Block BTIF and blacklist the vendor bt_drv_6893 module |
+
+For a baseline build use
+`CHOPIN_DISABLE_MALI=0 CHOPIN_DISABLE_APU=0 CHOPIN_DISABLE_ADSP=0 make`.
+Enable one change per build for power comparisons. Use separate output
+directories and keep a known-good boot image. The radio options require
+local recovery. The Wi-Fi supervisor loads bt_drv_6893 for shared calibration,
+so blocking it can prevent remote access. Test the two radio options separately.
+The kernel module blacklist option replaces any other value for that parameter.
+Check the final boot command line and loaded modules.
+
+On hardware, check dmesg for the chopin skip messages and unexpected errors,
+verify Mali and ADSP devices are absent, and expect /dev/apusys to reject opens
+with ENODEV. Check suspend and RTC wake, Wi-Fi reconnect, charging, thermals,
+storage and Docker. Compare USB current at matched voltage and battery current
+under the same workload. Check VRF12 regulator state separately. Roll back if
+a required vendor client fails or idle draw increases.
+
 ## Boot power policy
 
 The K10A panel nodes identify the board even with the display physically
@@ -39,7 +77,7 @@ RF supplies and the charging policy remain under vendor control.
 - Initialize the MT6893 memory manager in its screen-off state once its QoS
   and firmware interfaces are ready. Suppress frame and touch boosts while
   leaving other bandwidth requests and dynamic DRAM scaling intact.
-- Prefer Mali coarse demand. The VPU, MDLA and audio DSP use a 250 ms idle
+- When the corresponding engines are retained, prefer Mali coarse demand. Retained VPU, MDLA and audio DSP drivers use a 250 ms idle
   grace period with the vendor job, feature and power reference checks.
 - Omit the phone sensor manager's real-time worker when the sensor stack
   and both hub transports are excluded. Preserve SCP, SSPM, ADC, battery

@@ -25,3 +25,29 @@ require_command() {
     command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
 }
 
+
+# Dedicated build switches. Never append arbitrary input to the kernel command line.
+chopin_power_policy() {
+    chopin_cmdline='systemd.unified_cgroup_hierarchy=0'
+    chopin_off=()
+    local device value
+    case "${CHOPIN_PROFILE:-headless}" in
+        compatibility) return 0 ;;
+        headless) ;;
+        *) die "unknown CHOPIN_PROFILE" ;;
+    esac
+    for device in MALI APU ADSP VRF12 BT; do
+        value="CHOPIN_DISABLE_$device"
+        case "${!value:-auto}" in
+            0) continue ;;
+            1) ;;
+            auto) case "$device" in VRF12|BT) continue ;; esac ;;
+            *) die "$value must be 0, 1 or auto" ;;
+        esac
+        case "$device" in
+            VRF12) chopin_cmdline+=' chopin.vrf12_off=1' ;;
+            BT) chopin_cmdline+=' chopin.btif_off=1 module_blacklist=bt_drv_6893' ;;
+            *) chopin_off+=("CHOPIN_DISABLE_$device") ;;
+        esac
+    done
+}
