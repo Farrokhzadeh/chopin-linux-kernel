@@ -18,6 +18,10 @@ required_y=(
     DM_CRYPT DM_VERITY
 )
 
+chopin_power_policy
+if [[ "${CHOPIN_PROFILE:-headless}" == headless ]]; then
+    required_y+=(CHOPIN_HEADLESS "${chopin_off[@]}")
+fi
 failed=0
 for symbol in "${required_y[@]}"; do
     if ! grep -qx "CONFIG_${symbol}=y" "$config"; then
@@ -26,8 +30,8 @@ for symbol in "${required_y[@]}"; do
     fi
 done
 
-grep -qx 'CONFIG_CMDLINE="systemd.unified_cgroup_hierarchy=0"' "$config" || {
-    printf 'missing: legacy cgroup command line\n' >&2
+grep -Fqx "CONFIG_CMDLINE=\"$chopin_cmdline\"" "$config" || {
+    printf 'wrong cgroup or radio boot policy\n' >&2
     failed=1
 }
 grep -qx 'CONFIG_CMDLINE_EXTEND=y' "$config" || {

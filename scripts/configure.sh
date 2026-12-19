@@ -3,6 +3,7 @@
 set -Eeuo pipefail
 source "$(dirname "$0")/lib.sh"
 
+chopin_power_policy
 "$PROJECT_ROOT/scripts/prepare-source.sh"
 mkdir -p "$OUT_DIR"
 
@@ -29,7 +30,7 @@ make -C "$KERNEL_DIR" O="$OUT_DIR" ARCH=arm64 "$KERNEL_DEFCONFIG"
     --enable BLK_DEV_THROTTLING \
     --enable CGROUP_PERF \
     --enable FUSE_FS \
-    --set-str CMDLINE 'systemd.unified_cgroup_hierarchy=0' \
+    --set-str CMDLINE "$chopin_cmdline" \
     --disable CMDLINE_FROM_BOOTLOADER \
     --enable CMDLINE_EXTEND \
     --disable CMDLINE_FORCE \
@@ -38,6 +39,9 @@ make -C "$KERNEL_DIR" O="$OUT_DIR" ARCH=arm64 "$KERNEL_DEFCONFIG"
 
 case "${CHOPIN_PROFILE:-headless}" in
     headless)
+        for symbol in "${chopin_off[@]}"; do
+            "$KERNEL_DIR/scripts/config" --file "$OUT_DIR/.config" --enable "$symbol"
+        done
         # Apply explicit symbols to the vendor defconfig before resolving dependencies.
         while IFS= read -r entry; do
             case "$entry" in

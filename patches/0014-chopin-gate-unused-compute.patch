@@ -1,0 +1,166 @@
+diff --git a/drivers/misc/mediatek/Kconfig b/drivers/misc/mediatek/Kconfig
+index 9f08a40..b0ac09e 100644
+--- a/drivers/misc/mediatek/Kconfig
++++ b/drivers/misc/mediatek/Kconfig
+@@ -16,6 +16,21 @@ config CHOPIN_HEADLESS
+ 	  retention for headless Chopin deployments. Keep vendor CCCI and
+ 	  power management infrastructure available.
+ 
++config CHOPIN_DISABLE_MALI
++	bool "Skip Mali platform probe"
++	depends on CHOPIN_HEADLESS
++	default n
++
++config CHOPIN_DISABLE_APU
++	bool "Disable APUSYS job submissions and MDLA/VPU startup"
++	depends on CHOPIN_HEADLESS
++	default n
++
++config CHOPIN_DISABLE_ADSP
++	bool "Skip audio DSP firmware startup"
++	depends on CHOPIN_HEADLESS
++	default n
++
+ config MTK_PLATFORM
+ 	string "MTK platform name"
+ 
+diff --git a/drivers/misc/mediatek/adsp/common/adsp_core.c b/drivers/misc/mediatek/adsp/common/adsp_core.c
+index fae669d..18938e2 100644
+--- a/drivers/misc/mediatek/adsp/common/adsp_core.c
++++ b/drivers/misc/mediatek/adsp/common/adsp_core.c
+@@ -49,6 +49,9 @@ int get_adsp_state(struct adsp_priv *pdata)
+ 
+ int is_adsp_ready(u32 cid)
+ {
++	if (IS_ENABLED(CONFIG_CHOPIN_DISABLE_ADSP))
++		return 0;
++
+ 	if (unlikely(cid >= ADSP_CORE_TOTAL))
+ 		return -EINVAL;
+ 
+@@ -371,12 +374,17 @@ static int __init adsp_init(void)
+ {
+ 	int ret = 0;
+ 
++	rwlock_init(&access_rwlock);
++	if (IS_ENABLED(CONFIG_CHOPIN_DISABLE_ADSP)) {
++		pr_info("chopin: skipping ADSP registration and firmware boot\n");
++		return 0;
++	}
++
+ 	ret = create_adsp_drivers();
+ 	if (!ret) {
+ 		pr_info("%s fail\n", __func__);
+ 		return -ENODEV;
+ 	}
+-	rwlock_init(&access_rwlock);
+ 
+ 	adsp_platform_init();
+ 
+@@ -396,6 +404,9 @@ static int __init adsp_module_init(void)
+ 	int ret = 0, cid = 0;
+ 	struct adsp_priv *pdata;
+ 
++	if (IS_ENABLED(CONFIG_CHOPIN_DISABLE_ADSP))
++		return 0;
++
+ 	if (!is_adsp_load()) {
+ 		ret = -ENODEV;
+ 		goto ERROR;
+@@ -456,6 +467,9 @@ static void __exit adsp_exit(void)
+ }
+ static int __init adsp_late_init(void)
+ {
++	if (IS_ENABLED(CONFIG_CHOPIN_DISABLE_ADSP))
++		return 0;
++
+ 	if (!is_adsp_load())
+ 		return -ENXIO;
+ 
+diff --git a/drivers/misc/mediatek/adsp/common/adsp_feature_table.c b/drivers/misc/mediatek/adsp/common/adsp_feature_table.c
+index a07b085..97da9e2 100644
+--- a/drivers/misc/mediatek/adsp/common/adsp_feature_table.c
++++ b/drivers/misc/mediatek/adsp/common/adsp_feature_table.c
+@@ -106,6 +106,9 @@ int _adsp_register_feature(u32 cid, u32 fid, u32 opt)
+ 	struct adsp_feature_control *ctrl;
+ 	struct adsp_feature_tb *item;
+ 
++	if (IS_ENABLED(CONFIG_CHOPIN_DISABLE_ADSP))
++		return -ENODEV;
++
+ 	if (fid >= ADSP_NUM_FEATURE_ID || cid >= ADSP_CORE_TOTAL)
+ 		return -EINVAL;
+ 
+@@ -139,6 +142,9 @@ int _adsp_deregister_feature(u32 cid, u32 fid, u32 opt)
+ 	struct adsp_feature_tb *item;
+ 	unsigned long delay;
+ 
++	if (IS_ENABLED(CONFIG_CHOPIN_DISABLE_ADSP))
++		return -ENODEV;
++
+ 	if (fid >= ADSP_NUM_FEATURE_ID || cid >= ADSP_CORE_TOTAL)
+ 		return -EINVAL;
+ 
+diff --git a/drivers/misc/mediatek/apusys/mdla/old_arch/2.1/mdla_main.c b/drivers/misc/mediatek/apusys/mdla/old_arch/2.1/mdla_main.c
+index ab0bd6c..8c975b7 100644
+--- a/drivers/misc/mediatek/apusys/mdla/old_arch/2.1/mdla_main.c
++++ b/drivers/misc/mediatek/apusys/mdla/old_arch/2.1/mdla_main.c
+@@ -488,6 +488,11 @@ static int mdlactl_init(void)
+ {
+ 	int ret;
+ 
++	if (IS_ENABLED(CONFIG_CHOPIN_DISABLE_APU)) {
++		pr_info("chopin: skipping MDLA startup\n");
++		return 0;
++	}
++
+ 	mdla_sw_multi_devices_init();
+ 
+ 	ret = platform_driver_register(&mdla_driver);
+diff --git a/drivers/misc/mediatek/apusys/midware/1.1/mdw_drv.c b/drivers/misc/mediatek/apusys/midware/1.1/mdw_drv.c
+index 4dad174..269d373 100644
+--- a/drivers/misc/mediatek/apusys/midware/1.1/mdw_drv.c
++++ b/drivers/misc/mediatek/apusys/midware/1.1/mdw_drv.c
+@@ -55,6 +55,10 @@ static int mdw_open(struct inode *inode, struct file *filp)
+ {
+ 	struct mdw_usr *u;
+ 
++	/* Preserve middleware registration for kernel clients such as EDMA. */
++	if (IS_ENABLED(CONFIG_CHOPIN_DISABLE_APU))
++		return -ENODEV;
++
+ 	u = mdw_usr_create();
+ 	if (!u)
+ 		return -ENOMEM;
+diff --git a/drivers/misc/mediatek/apusys/vpu/4.0/vpu_main.c b/drivers/misc/mediatek/apusys/vpu/4.0/vpu_main.c
+index b520e42..543ff16 100644
+--- a/drivers/misc/mediatek/apusys/vpu/4.0/vpu_main.c
++++ b/drivers/misc/mediatek/apusys/vpu/4.0/vpu_main.c
+@@ -878,6 +878,11 @@ static int __init vpu_init(void)
+ 	int ret;
+ 	vpu_drv = NULL;
+ 
++	if (IS_ENABLED(CONFIG_CHOPIN_DISABLE_APU)) {
++		pr_info("chopin: skipping VPU startup\n");
++		return 0;
++	}
++
+ 	if (!apusys_power_check()) {
+ 		pr_info("%s: vpu is disabled by apusys\n", __func__);
+ 		return -ENODEV;
+diff --git a/drivers/misc/mediatek/gpu/gpu_mali/mali_valhall/mali-r34p0/drivers/gpu/arm/midgard/mali_kbase_core_linux.c b/drivers/misc/mediatek/gpu/gpu_mali/mali_valhall/mali-r34p0/drivers/gpu/arm/midgard/mali_kbase_core_linux.c
+index 741c0d6..2f69f7d 100644
+--- a/drivers/misc/mediatek/gpu/gpu_mali/mali_valhall/mali-r34p0/drivers/gpu/arm/midgard/mali_kbase_core_linux.c
++++ b/drivers/misc/mediatek/gpu/gpu_mali/mali_valhall/mali-r34p0/drivers/gpu/arm/midgard/mali_kbase_core_linux.c
+@@ -5272,6 +5272,11 @@ static int kbase_platform_device_probe(struct platform_device *pdev)
+ 	struct kbase_device *kbdev;
+ 	int err = 0;
+ 
++	if (IS_ENABLED(CONFIG_CHOPIN_DISABLE_MALI)) {
++		pr_info("chopin: skipping Mali probe\n");
++		return -ENODEV;
++	}
++
+ 	// *** MTK *** : make sure gpufreq driver is ready
+ 	pr_info("%s start\n", __func__);
+ 	if (mt_gpufreq_not_ready()) {
