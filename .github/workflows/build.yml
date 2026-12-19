@@ -61,6 +61,8 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: chopin-build-debug-${{ github.run_id }}-${{ github.run_attempt }}
+          # Only these two paths are eligible, including the hidden .config.
+          include-hidden-files: true
           path: |
             dist/build.log
             .work/out/.config
