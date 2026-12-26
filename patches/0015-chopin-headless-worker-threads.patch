@@ -161,9 +161,18 @@ index d0455cd78..dd3e93b79 100644
  }
  
 diff --git a/drivers/misc/mediatek/typec/tcpc_ares/pd_dbg_info.c b/drivers/misc/mediatek/typec/tcpc_ares/pd_dbg_info.c
-index b1a3c0c..7546a03 100644
+index b1a3c0ccd..6894d2480 100644
 --- a/drivers/misc/mediatek/typec/tcpc_ares/pd_dbg_info.c
 +++ b/drivers/misc/mediatek/typec/tcpc_ares/pd_dbg_info.c
+@@ -87,7 +87,7 @@ static inline bool pd_dbg_print_out(void)
+ 	return true;
+ }
+ 
+-static int print_out_thread_fn(void *data)
++static int __maybe_unused print_out_thread_fn(void *data)
+ {
+ 	while (true) {
+ 		wait_event(print_out_wait_que,
 @@ -147,14 +147,27 @@ int pd_dbg_info_init(void)
  	mutex_init(&buff_lock);
  	init_waitqueue_head(&print_out_wait_que);
