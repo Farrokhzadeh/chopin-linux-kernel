@@ -42,10 +42,11 @@ case "${CHOPIN_PROFILE:-headless}" in
         for symbol in "${chopin_off[@]}"; do
             "$KERNEL_DIR/scripts/config" --file "$OUT_DIR/.config" --enable "$symbol"
         done
-        # HZ is a choice symbol; olddefconfig would revert CONFIG_HZ_100
-        # because the vendor defconfig selects CONFIG_HZ_250.
+        # HZ is a choice symbol; the vendor defconfig selects HZ_250, so
+        # drop that option first or olddefconfig reverts CONFIG_HZ_100.
         "$KERNEL_DIR/scripts/config" --file "$OUT_DIR/.config" \
-            --set-str HZ 100
+            --disable HZ_250 \
+            --enable HZ_100
         # Apply explicit symbols to the vendor defconfig before resolving dependencies.
         while IFS= read -r entry; do
             case "$entry" in
