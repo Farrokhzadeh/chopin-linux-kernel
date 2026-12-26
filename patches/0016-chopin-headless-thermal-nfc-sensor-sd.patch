@@ -1,0 +1,121 @@
+diff --git a/drivers/misc/mediatek/thermal/common/thermal_zones/mtk_ts_bts.c b/drivers/misc/mediatek/thermal/common/thermal_zones/mtk_ts_bts.c
+index 889fd4961..fa0b51bf8 100644
+--- a/drivers/misc/mediatek/thermal/common/thermal_zones/mtk_ts_bts.c
++++ b/drivers/misc/mediatek/thermal/common/thermal_zones/mtk_ts_bts.c
+@@ -69,7 +69,18 @@ static kuid_t uid = KUIDT_INIT(0);
+ static kgid_t gid = KGIDT_INIT(1000);
+ static DEFINE_SEMAPHORE(sem_mutex);
+ 
++#ifdef CONFIG_CHOPIN_HEADLESS
++/* Headless server: the battery-NTC (BTS) zone only feeds cATM+ thermal
++ * throttling and a sysrst trip. On a headless box with no userspace TA
++ * daemon (g_tad_pid == 0) every poll wakes wakeup_ta_algo, fails, and
++ * spams pr_notice every 5 s forever. Poll slowly and never chase the
++ * daemon. Real over-temperature protection still runs through the
++ * PMIC/charger hardware trips and the other thermal zones.
++ */
++static unsigned int interval = 60;	/* seconds, 0 : no auto polling */
++#else
+ static unsigned int interval = 1;	/* seconds, 0 : no auto polling */
++#endif
+ static int trip_temp[10] = { 100000, 96000, 95000, 90000, 80000,
+ 				70000, 65000, 60000, 55000, 50000 };
+ 
+@@ -750,6 +761,13 @@ int mtkts_bts_get_hw_temp(void)
+ #endif
+ 	mutex_unlock(&BTS_lock);
+ 
++#ifdef CONFIG_CHOPIN_HEADLESS
++	/* Headless: no TA daemon, so skip the cATM+ TTJ wake entirely.
++	 * mtkts_bts_get_temp() still reads the NTC and applies the
++	 * sysrst trip; only the userspace algo notification is dropped.
++	 */
++	t_ret2 = 0;
++#else
+ 	if ((tsatm_thermal_get_catm_type() == 2) &&
+ 		(tsdctm_thermal_get_ttj_on() == 0)) {
+ 		t_ret2 = wakeup_ta_algo(TA_CATMPLUS_TTJ);
+@@ -758,6 +776,7 @@ int mtkts_bts_get_hw_temp(void)
+ 			pr_notice("[Thermal/TZ/BTS]wakeup_ta_algo %d\n",
+ 				t_ret2);
+ 	}
++#endif
+ 
+ 	bts_cur_temp = t_ret;
+ 
+diff --git a/drivers/mmc/host/mediatek/ComboA/mtk_sd.h b/drivers/mmc/host/mediatek/ComboA/mtk_sd.h
+index 7f8ddd545..504121c56 100644
+--- a/drivers/mmc/host/mediatek/ComboA/mtk_sd.h
++++ b/drivers/mmc/host/mediatek/ComboA/mtk_sd.h
+@@ -373,6 +373,13 @@ struct msdc_host {
+ 	u8                      power_mode;     /* host power mode */
+ 	u8                      bus_width;
+ 	u8                      card_inserted;  /* card inserted ? */
++#ifdef CONFIG_CHOPIN_HEADLESS
++	/* Headless: previous card-detect state so the empty-slot poll
++	 * only logs real changes instead of every rescan.
++	 */
++	u8                      last_card_inserted;
++	bool                    last_block_bad_card;
++#endif
+ 	u8                      autocmd;
+ 	u8                      app_cmd;        /* for app command */
+ 	u32                     app_cmd_arg;
+diff --git a/drivers/mmc/host/mediatek/ComboA/sd.c b/drivers/mmc/host/mediatek/ComboA/sd.c
+index 81d898387..0ceea2eba 100644
+--- a/drivers/mmc/host/mediatek/ComboA/sd.c
++++ b/drivers/mmc/host/mediatek/ComboA/sd.c
+@@ -4475,12 +4475,30 @@ static int msdc_ops_get_cd(struct mmc_host *mmc)
+  end:
+ 	/* enable msdc register dump */
+ 	sd_register_zone[host->id] = 1;
++#ifdef CONFIG_CHOPIN_HEADLESS
++	/* Headless: the SD slot is empty and uses GPIO card detection
++	 * with no IRQ, so mmc_rescan re-polls every second and this
++	 * INIT_MSG fires forever. Only log real state changes.
++	 */
++	if (host->card_inserted != host->last_card_inserted ||
++	    host->block_bad_card != host->last_block_bad_card) {
++		INIT_MSG(
++		"Card insert<%d> Block bad card<%d>, mrq<%p> claimed<%d> pwrcnt<%d> trigger card event<%d>",
++			host->card_inserted,
++			host->block_bad_card,
++			host->mrq, mmc->claimed,
++			host->power_cycle_cnt, mmc->trigger_card_event);
++		host->last_card_inserted = host->card_inserted;
++		host->last_block_bad_card = host->block_bad_card;
++	}
++#else
+ 	INIT_MSG(
+ 	"Card insert<%d> Block bad card<%d>, mrq<%p> claimed<%d> pwrcnt<%d> trigger card event<%d>",
+ 		host->card_inserted,
+ 		host->block_bad_card,
+ 		host->mrq, mmc->claimed,
+ 		host->power_cycle_cnt, mmc->trigger_card_event);
++#endif
+ 
+ 	/* spin_unlock_irqrestore(&host->lock, flags); */
+ 
+diff --git a/drivers/nfc/pn553.c b/drivers/nfc/pn553.c
+index 8e0c12996..872d59ba0 100644
+--- a/drivers/nfc/pn553.c
++++ b/drivers/nfc/pn553.c
+@@ -1666,8 +1666,18 @@ static void check_hw_info(void)
+ 
+ static int __init pn544_dev_init(void)
+ {
++#ifdef CONFIG_CHOPIN_HEADLESS
++    /* Headless: the NFC controller at i2c 7-0008 is unused on a
++     * headless server. Registering the driver binds it, powers the
++     * chip and loads firmware for nothing. Skip registration; the DT
++     * node stays but never binds.
++     */
++    pr_info("chopin: skipping nq-nci NFC driver\n");
++    return 0;
++#else
+     pr_info("Loading pn544 driver\n");
+     return i2c_add_driver(&pn544_driver);
++#endif
+ }
+ 
+ module_init(pn544_dev_init);
