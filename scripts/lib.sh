@@ -28,7 +28,7 @@ require_command() {
 
 # Dedicated build switches. Never append arbitrary input to the kernel command line.
 chopin_power_policy() {
-    chopin_cmdline='systemd.unified_cgroup_hierarchy=0'
+    chopin_cmdline='systemd.unified_cgroup_hierarchy=0 loglevel=4 nohz_full=0-3 rcu_nocbs=0-3 transparent_hugepage=madvise'
     chopin_off=()
     local device value
     case "${CHOPIN_PROFILE:-headless}" in
@@ -41,7 +41,7 @@ chopin_power_policy() {
         case "${!value:-auto}" in
             0) continue ;;
             1) ;;
-            auto) case "$device" in VRF12|BT) continue ;; esac ;;
+            auto) case "$device" in VRF12) continue ;; esac ;;
             *) die "$value must be 0, 1 or auto" ;;
         esac
         case "$device" in

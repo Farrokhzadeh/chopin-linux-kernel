@@ -55,6 +55,7 @@ OFF = {
     "/i2c9@11CB1000/i2c_lcd_dvdd@50", "/kd_camera_hw1@1a004000",
     "/camera_af_hw_node", "/md1_sim1_hot_plug_eint", "/md1_sim2_hot_plug_eint",
     "/i2c7@11D03000/st21nfc@08", "/i2c7@11D03000/nfc@08", "/nfc", "/irq_nfc",
+    "/mt6359regulator/ldo_vaud18",
 }
 
 

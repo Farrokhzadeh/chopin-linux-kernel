@@ -1,0 +1,21 @@
+--- a/drivers/misc/mediatek/chopin_headless.c
++++ b/drivers/misc/mediatek/chopin_headless.c
+@@ -144,6 +144,18 @@
+ 	case MT6359_ID_VPA:
+ 		name = "vpa";
+ 		break;
++	case MT6359_ID_VGPU11:
++		/* APU/VPU core buck. APUSYS and MSDC consumers are gated or idle;
++		 * the disable hook already requires zero use_count and open_count
++		 * and no always-on or boot-on vote.
++		 */
++		if (!np || of_property_match_string(np, "regulator-name", "vgpu11"))
++			return false;
++		return chopin_k10a();
++	case MT6359_ID_VPU:
++		if (!np || of_property_match_string(np, "regulator-name", "vpu"))
++			return false;
++		return chopin_k10a();
+ 	case MT6359_ID_VRF12:
+ 		if (!release_vrf12)
+ 			return false;
