@@ -160,6 +160,38 @@ index d0455cd78..dd3e93b79 100644
  	mutex_destroy(&buff_lock);
  }
  
+diff --git a/drivers/misc/mediatek/typec/tcpc_ares/pd_dbg_info.c b/drivers/misc/mediatek/typec/tcpc_ares/pd_dbg_info.c
+index b1a3c0c..7546a03 100644
+--- a/drivers/misc/mediatek/typec/tcpc_ares/pd_dbg_info.c
++++ b/drivers/misc/mediatek/typec/tcpc_ares/pd_dbg_info.c
+@@ -147,14 +147,27 @@ int pd_dbg_info_init(void)
+ 	mutex_init(&buff_lock);
+ 	init_waitqueue_head(&print_out_wait_que);
+ 	atomic_set(&pending_print_out, 0);
++#ifdef CONFIG_CHOPIN_HEADLESS
++	/* Headless: the USB-PD debug printer thread only drains a debug
++	 * ring buffer. Skip it and let pd_dbg_print_out run inline.
++	 */
++	print_out_task = NULL;
++	pr_info("chopin: skipping pd_dbg_info debug thread\n");
++#else
+ 	print_out_task = kthread_run(print_out_thread_fn, NULL, "pd_dbg_info");
++#endif
+ 
+ 	return 0;
+ }
+ 
+ void pd_dbg_info_exit(void)
+ {
++#ifdef CONFIG_CHOPIN_HEADLESS
++	if (print_out_task)
++		kthread_stop(print_out_task);
++#else
+ 	kthread_stop(print_out_task);
++#endif
+ 	mutex_destroy(&buff_lock);
+ }
+ 
 diff --git a/drivers/watchdog/mediatek/wdk/wd_common_drv.c b/drivers/watchdog/mediatek/wdk/wd_common_drv.c
 index b8b48f2a3..821e42846 100644
 --- a/drivers/watchdog/mediatek/wdk/wd_common_drv.c
