@@ -165,3 +165,80 @@
  	}
  
  	return 0;
+--- a/drivers/power/supply/mediatek/battery_ares/mtk_battery_core.c
++++ b/drivers/power/supply/mediatek/battery_ares/mtk_battery_core.c
+@@ -2670,7 +2670,7 @@
+ {
+ 	battery_update_psd(&battery_main);
+ 	while (1) {
+-		wait_event(gm.wait_que,
++		wait_event_interruptible(gm.wait_que,
+ 			(gm.fg_update_flag > 0)
+ 			|| (gm.tracking_cb_flag > 0)
+ 			|| (gm.onepercent_cb_flag > 0));
+--- a/drivers/power/supply/mediatek/battery_ares/mtk_gauge_coulomb_service.c
++++ b/drivers/power/supply/mediatek/battery_ares/mtk_gauge_coulomb_service.c
+@@ -491,7 +491,7 @@
+ 	struct timespec start, end, duraction;
+ 
+ 	while (1) {
+-		wait_event(wait_que, (coulomb_thread_timeout == true));
++		wait_event_interruptible(wait_que, (coulomb_thread_timeout == true));
+ 		coulomb_thread_timeout = false;
+ 		get_monotonic_boottime(&start);
+ 		ft_trace("[%s]=>\n", __func__);
+--- a/drivers/power/supply/mediatek/battery_ares/mtk_power_misc.c
++++ b/drivers/power/supply/mediatek/battery_ares/mtk_power_misc.c
+@@ -503,7 +503,7 @@
+ 	struct shutdown_controller *sdd = arg;
+ 
+ 	while (1) {
+-		wait_event(sdd->wait_que, (sdd->timeout == true)
++		wait_event_interruptible(sdd->wait_que, (sdd->timeout == true)
+ 			|| (sdd->overheat == true));
+ 		if (sdd->timeout == true) {
+ 			sdd->timeout = false;
+--- a/drivers/power/supply/mediatek/misc/mtk_gauge_time_service.c
++++ b/drivers/power/supply/mediatek/misc/mtk_gauge_time_service.c
+@@ -264,7 +264,7 @@
+ 	struct timespec stime, endtime, duraction;
+ 
+ 	while (1) {
+-		wait_event(wait_que, (gtimer_thread_timeout == true));
++		wait_event_interruptible(wait_que, (gtimer_thread_timeout == true));
+ 		gtimer_thread_timeout = false;
+ 		get_monotonic_boottime(&stime);
+ 		mutex_gtimer_lock();
+--- a/drivers/misc/mediatek/typec/tcpc_ares/tcpci_timer.c
++++ b/drivers/misc/mediatek/typec/tcpc_ares/tcpci_timer.c
+@@ -1339,7 +1339,7 @@
+ 	sched_setscheduler(current, SCHED_FIFO, &sch_param);
+ 
+ 	while (true) {
+-		wait_event(tcpc->timer_wait_que, tcpc_get_timer_tick(tcpc) ||
++		wait_event_interruptible(tcpc->timer_wait_que, tcpc_get_timer_tick(tcpc) ||
+ 						 kthread_should_stop());
+ 		if (kthread_should_stop())
+ 			break;
+--- a/drivers/misc/mediatek/typec/tcpc_ares/tcpci_event.c
++++ b/drivers/misc/mediatek/typec/tcpc_ares/tcpci_event.c
+@@ -1340,7 +1340,7 @@
+ 	sched_setscheduler(current, SCHED_FIFO, &sch_param);
+ 
+ 	while (true) {
+-		wait_event(tcpc->event_wait_que,
++		wait_event_interruptible(tcpc->event_wait_que,
+ 			   atomic_read(&tcpc->pending_event) ||
+ 			   kthread_should_stop());
+ 		if (kthread_should_stop())
+--- a/drivers/misc/mediatek/typec/tcpc_ares/pd_dpm_core.c
++++ b/drivers/misc/mediatek/typec/tcpc_ares/pd_dpm_core.c
+@@ -254,7 +254,7 @@
+ 	};
+ 
+ 	while (true) {
+-		wait_event(pd_port->pps_request_wait_que,
++		wait_event_interruptible(pd_port->pps_request_wait_que,
+ 			   atomic_read(&pd_port->pps_request) ||
+ 			   kthread_should_stop());
+ 		if (kthread_should_stop())
