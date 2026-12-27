@@ -1,0 +1,167 @@
+--- a/drivers/power/supply/ti_ares/bq2597x_charger.c
++++ b/drivers/power/supply/ti_ares/bq2597x_charger.c
+@@ -2095,7 +2095,13 @@
+ 
+ static int bq2597x_init_adc(struct bq2597x *bq)
+ {
+-	bq2597x_set_adc_scanrate(bq, false);
++	/* Headless: run the ADC oneshot instead of continuous. In continuous
++	 * mode the converter free-runs and re-asserts ADC_DONE forever, which
++	 * fires the MT6360 adc_donei/eint storm (~3.5 Hz) and keeps the SoC,
++	 * I2C and PMIC out of deep idle. Oneshot converts only when a property
++	 * is read, so the idle floor drops.
++	 */
++	bq2597x_set_adc_scanrate(bq, true);
+ 	bq2597x_set_adc_bits(bq, 13);
+ 	bq2597x_set_adc_average(bq, true);
+ 	bq2597x_set_adc_scan(bq, ADC_IBUS, true);
+@@ -2123,8 +2129,11 @@
+ 	 *	fault mask register, so you need call
+ 	 *	bq2597x_set_fault_int_mask for tsbus and tsbat alarm
+ 	 */
+-	ret = bq2597x_set_alarm_int_mask(bq, ADC_DONE
+-					| BAT_OCP_ALARM | BAT_UCP_ALARM
++	/* ADC_DONE removed: oneshot conversions complete synchronously through
++	 * wait_for_completion(), so the async ADC_DONE alarm is no longer needed
++	 * and would only re-trigger the MT6360 eint storm.
++	 */
++	ret = bq2597x_set_alarm_int_mask(bq, BAT_OCP_ALARM | BAT_UCP_ALARM
+ 					| BAT_OVP_ALARM);
+ 	if (ret) {
+ 		bq_err("failed to set alarm mask:%d\n", ret);
+--- a/drivers/power/supply/mediatek/charger_ares/mtk_charger.c
++++ b/drivers/power/supply/mediatek/charger_ares/mtk_charger.c
+@@ -2772,66 +2772,87 @@
+ #endif /* CONFIG_PM */
+ }
+ 
++/* Headless: the charger thread is woken far more often than needed (tens of
++ * times per second by power-supply notifiers and PD/TCPC events). Each wake
++ * used to do a full battery I2C/ADC read batch (vbat, ibat, vbus, temp, soc,
++ * uisoc) plus a chr_err log line, which kept the SoC, I2C and PMIC awake and
++ * was the dominant idle-power waker. Throttle the heavy read batch to at most
++ * once per CHARGER_THROTTLE_MS; extra wakes just set the timeout flag and are
++ * handled cheaply on the next real poll.
++ */
++#define CHARGER_THROTTLE_MS 1000
++
+ static int charger_routine_thread(void *arg)
+ {
+ 	struct charger_manager *info = arg;
+ 	unsigned long flags = 0;
+ 	bool is_charger_on = false;
+ 	int bat_current = 0, chg_current = 0;
++	unsigned long last_poll_jiffies = 0;
+ 
+ 	while (1) {
+ 		wait_event(info->wait_que,
+ 			(info->charger_thread_timeout == true));
+ 
+-		mutex_lock(&info->charger_lock);
+-		spin_lock_irqsave(&info->slock, flags);
+-		if (!info->charger_wakelock.active)
+-			__pm_stay_awake(&info->charger_wakelock);
+-		spin_unlock_irqrestore(&info->slock, flags);
+-
+ 		info->charger_thread_timeout = false;
+-		bat_current = battery_get_bat_current();
+-		chg_current = pmic_get_charging_current();
+-		chr_err("Vbat=%d,Ibat=%d,I=%d,VChr=%d,T=%d,Soc=%d:%d,CT:%d:%d hv:%d pd:%d:%d\n",
+-			battery_get_bat_voltage(), bat_current, chg_current,
+-			battery_get_vbus(), battery_get_bat_temperature(),
+-			battery_get_soc(), battery_get_uisoc(),
+-			mt_get_charger_type(), info->chr_type,
+-			info->enable_hv_charging, info->pd_type,
+-			info->pd_reset);
+-
+-		if (info->pd_reset == true) {
+-			mtk_pe40_plugout_reset(info);
+-			info->pd_reset = false;
+-		}
+-
+-		is_charger_on = mtk_is_charger_on(info);
+ 
+-		if (info->charger_thread_polling == true)
+-			mtk_charger_start_timer(info);
+-
+-		charger_update_data(info);
+-		check_battery_exist(info);
+-		check_dynamic_mivr(info);
+-		charger_check_status(info);
+-		kpoc_power_off_check(info);
+-
+-		if (is_disable_charger() == false) {
+-			if (is_charger_on == true) {
+-				if (info->do_algorithm)
+-					info->do_algorithm(info);
+-				wakeup_sc_algo_cmd(&pinfo->sc.data, SC_EVENT_CHARGING, 0);
++		/* Rate-limit the expensive I2C/ADC read batch. When woken faster
++		 * than the throttle interval, skip the read and log work and let
++		 * the next genuine poll (timer or throttle expiry) handle it.
++		 */
++		if (time_after(jiffies, last_poll_jiffies +
++			      msecs_to_jiffies(CHARGER_THROTTLE_MS))) {
++			last_poll_jiffies = jiffies;
++
++			mutex_lock(&info->charger_lock);
++			spin_lock_irqsave(&info->slock, flags);
++			if (!info->charger_wakelock.active)
++				__pm_stay_awake(&info->charger_wakelock);
++			spin_unlock_irqrestore(&info->slock, flags);
++
++			bat_current = battery_get_bat_current();
++			chg_current = pmic_get_charging_current();
++			chr_err("Vbat=%d,Ibat=%d,I=%d,VChr=%d,T=%d,Soc=%d:%d,CT:%d:%d hv:%d pd:%d:%d\n",
++				battery_get_bat_voltage(), bat_current, chg_current,
++				battery_get_vbus(), battery_get_bat_temperature(),
++				battery_get_soc(), battery_get_uisoc(),
++				mt_get_charger_type(), info->chr_type,
++				info->enable_hv_charging, info->pd_type,
++				info->pd_reset);
++
++			if (info->pd_reset == true) {
++				mtk_pe40_plugout_reset(info);
++				info->pd_reset = false;
++			}
++
++			is_charger_on = mtk_is_charger_on(info);
++
++			if (info->charger_thread_polling == true)
++				mtk_charger_start_timer(info);
++
++			charger_update_data(info);
++			check_battery_exist(info);
++			check_dynamic_mivr(info);
++			charger_check_status(info);
++			kpoc_power_off_check(info);
++
++			if (is_disable_charger() == false) {
++				if (is_charger_on == true) {
++					if (info->do_algorithm)
++						info->do_algorithm(info);
++					wakeup_sc_algo_cmd(&pinfo->sc.data, SC_EVENT_CHARGING, 0);
++				} else
++					wakeup_sc_algo_cmd(&pinfo->sc.data, SC_EVENT_STOP_CHARGING, 0);
+ 			} else
+-				wakeup_sc_algo_cmd(&pinfo->sc.data, SC_EVENT_STOP_CHARGING, 0);
+-		} else
+-			chr_debug("disable charging\n");
+-
+-		spin_lock_irqsave(&info->slock, flags);
+-		__pm_relax(&info->charger_wakelock);
+-		spin_unlock_irqrestore(&info->slock, flags);
+-		chr_debug("%s end , %d\n",
+-			__func__, info->charger_thread_timeout);
+-		mutex_unlock(&info->charger_lock);
++				chr_debug("disable charging\n");
++
++			spin_lock_irqsave(&info->slock, flags);
++			__pm_relax(&info->charger_wakelock);
++			spin_unlock_irqrestore(&info->slock, flags);
++			chr_debug("%s end , %d\n",
++				__func__, info->charger_thread_timeout);
++			mutex_unlock(&info->charger_lock);
++		}
+ 	}
+ 
+ 	return 0;

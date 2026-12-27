@@ -3,7 +3,7 @@ set -Eeuo pipefail
 source "$(dirname "$0")/../scripts/lib.sh"
 unset CHOPIN_DISABLE_{MALI,APU,ADSP,VRF12,BT}
 CHOPIN_PROFILE=headless
-base='systemd.unified_cgroup_hierarchy=0'
+base='systemd.unified_cgroup_hierarchy=0 loglevel=4'
 chopin_power_policy
 [[ "$chopin_cmdline" == "$base" ]]
 [[ "${chopin_off[*]}" == 'CHOPIN_DISABLE_MALI CHOPIN_DISABLE_APU CHOPIN_DISABLE_ADSP' ]]
