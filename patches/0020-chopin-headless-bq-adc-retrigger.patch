@@ -1,0 +1,18 @@
+--- a/drivers/power/supply/ti_ares/bq2597x_charger.c
++++ b/drivers/power/supply/ti_ares/bq2597x_charger.c
+@@ -1077,6 +1077,15 @@
+ 	if (channel < 0 || channel >= ADC_MAX_NUM)
+ 		return -EINVAL;
+ 
++	/* Headless: ADC runs in oneshot mode (see bq2597x_init_adc), so it
++	 * converts only once when enabled and the result registers then hold a
++	 * stale value. Re-trigger a fresh conversion by toggling the ADC enable
++	 * bit before each read; in oneshot mode enabling starts one conversion.
++	 * Without this the gauge current/voltage freeze at the boot value.
++	 */
++	bq2597x_enable_adc(bq, false);
++	bq2597x_enable_adc(bq, true);
++
+ 	ret = bq2597x_read_word(bq, ADC_REG_BASE + (channel << 1), &val);
+ 	if (ret < 0)
+ 		return ret;
