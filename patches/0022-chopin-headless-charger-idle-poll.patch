@@ -1,0 +1,24 @@
+--- a/drivers/power/supply/mediatek/charger_ares/mtk_charger.c
++++ b/drivers/power/supply/mediatek/charger_ares/mtk_charger.c
+@@ -2836,8 +2836,20 @@
+ 
+ 			is_charger_on = mtk_is_charger_on(info);
+ 
+-			if (info->charger_thread_polling == true)
++			if (info->charger_thread_polling == true) {
++				/* Headless: when no cable is connected the
++				 * 10s alarm poll only re-reads a static
++				 * battery. Stretch it to 60s so the idle
++				 * server stops waking the I2C/ADC batch every
++				 * 10s; plug-in events still wake the thread
++				 * immediately through the notifier path.
++				 */
++				if (mt_get_charger_type() == CHARGER_UNKNOWN)
++					info->polling_interval = 60;
++				else
++					info->polling_interval = CHARGING_INTERVAL;
+ 				mtk_charger_start_timer(info);
++			}
+ 
+ 			charger_update_data(info);
+ 			check_battery_exist(info);

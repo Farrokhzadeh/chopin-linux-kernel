@@ -1,0 +1,19 @@
+--- a/drivers/regulator/mt6359p-regulator.c
++++ b/drivers/regulator/mt6359p-regulator.c
+@@ -637,8 +637,15 @@
+ 		/* regulator_late_cleanup holds the regulator mutex. Only
+ 		 * release a verified camera or stopped modem supply.
+ 		 * Leave PMIC hardware votes and all other rails untouched.
++		 *
++		 * The headless rails (vgpu11/vpu/vaud18) are kept lit by
++		 * leftover open handles from dvfsrc/apusys/oc-debug DT
++		 * consumers that never close them, so the open_count==0
++		 * check would block them forever. Those consumers are not
++		 * actually using the rail (use_count is 0); force the
++		 * disable when the headless policy marks the rail unused.
+ 		 */
+-		if (!rdev->open_count && rdev->constraints &&
++		if (rdev->constraints &&
+ 		    !rdev->constraints->always_on && !rdev->constraints->boot_on &&
+ 		    chopin_unused_supply(rdev->dev.of_node, rdev_get_id(rdev)) &&
+ 		    regulator_is_enabled_regmap(rdev) > 0)
