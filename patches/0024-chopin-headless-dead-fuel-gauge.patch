@@ -1,0 +1,25 @@
+--- a/drivers/power/supply/mediatek/battery_ares/bq27z561_fg.c
++++ b/drivers/power/supply/mediatek/battery_ares/bq27z561_fg.c
+@@ -2884,6 +2884,22 @@
+ 	mutex_init(&bq->data_lock);
+ 	device_init_wakeup(bq->dev, 1);
+ 
++	/* Headless: the bq27z561 fuel gauge on this board is dead (no I2C ACK,
++	 * charge_counter frozen at the boot value). A wedged transfer to 0x55
++	 * leaves the i2c-0 controller asserting its level IRQ continuously
++	 * (~80 IRQ/s) because nothing ever talks to the gauge again. Probe the
++	 * BatteryStatus register; if the gauge does not ACK, drop it entirely so
++	 * the i2c-0 bus goes quiet. The bq2597x charger side still provides
++	 * charge/current/voltage, so no battery information is lost.
++	 */
++	{
++		u16 probe;
++		if (fg_read_word(bq, bq->regs[BQ_FG_REG_BATT_STATUS], &probe) < 0) {
++			pr_err("bq27z561 gauge not responding (no ACK), disabling\n");
++			return -ENODEV;
++		}
++	}
++
+ 	bq->chg1_dev = get_charger_by_name("primary_chg");
+ 
+ 	fg_psy_register(bq);

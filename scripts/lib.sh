@@ -41,7 +41,12 @@ chopin_power_policy() {
         case "${!value:-auto}" in
             0) continue ;;
             1) ;;
-            auto) case "$device" in VRF12) continue ;; esac ;;
+            # VRF12 (1.2V RF LDO, 0 DT users) is cut by default on the
+            # headless server. Wi-Fi runs off vcn13/vcn18; whether the
+            # connectivity firmware tolerates losing VRF12 is verified on
+            # device after each flash. Set CHOPIN_DISABLE_VRF12=0 to keep
+            # the rail lit if Wi-Fi fails to associate.
+            auto) case "$device" in VRF12) ;; *) continue ;; esac ;;
             *) die "$value must be 0, 1 or auto" ;;
         esac
         case "$device" in
