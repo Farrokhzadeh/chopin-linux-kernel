@@ -1,0 +1,91 @@
+--- a/drivers/power/supply/mediatek/charger_ares/mtk_charger.c
++++ b/drivers/power/supply/mediatek/charger_ares/mtk_charger.c
+@@ -235,9 +235,11 @@
+ 
+ 	/* Headless: many notifiers (power-supply, PD/TCPC, alarm timer) call
+ 	 * this tens of times per second. Each wake costs a context switch and
+-	 * keeps the SoC/I2C/PMIC awake. If the thread was already woken within
+-	 * the throttle window, just set the pending flag and skip the wake —
+-	 * the already-scheduled poll will pick it up.
++	 * keeps the SoC/I2C/PMIC awake. Only let one wake through per throttle
++	 * window. The suppressed path must NOT set charger_thread_timeout:
++	 * the routine thread re-checks that flag when it loops, so leaving it
++	 * set makes wait_event_interruptible() return immediately and the
++	 * thread spins at notifier rate instead of sleeping.
+ 	 */
+ 	if (time_after(jiffies, info->last_wake_jiffies +
+ 		      msecs_to_jiffies(CHARGER_THROTTLE_MS))) {
+@@ -247,11 +249,34 @@
+ 		return;
+ 	}
+ 
++	/* Suppressed: keep the wakelock held so the SoC stays awake for the
++	 * in-flight poll, but do not flag a pending wake — the throttled wake
++	 * above already scheduled one.
++	 */
+ 	spin_lock_irqsave(&info->slock, flags);
+ 	if (!info->charger_wakelock.active)
+ 		__pm_stay_awake(&info->charger_wakelock);
+ 	spin_unlock_irqrestore(&info->slock, flags);
++}
++
++/* Headless: bypass the throttle for genuine cable/charge-state events so a
++ * plug-in or unplug is acted on immediately instead of waiting for the next
++ * throttled wake. Used by the charger IRQ handler and plug-in/out paths.
++ */
++void _wake_up_charger_force(struct charger_manager *info)
++{
++	unsigned long flags;
++
++	if (info == NULL)
++		return;
++
++	info->last_wake_jiffies = jiffies;
+ 	info->charger_thread_timeout = true;
++	spin_lock_irqsave(&info->slock, flags);
++	if (!info->charger_wakelock.active)
++		__pm_stay_awake(&info->charger_wakelock);
++	spin_unlock_irqrestore(&info->slock, flags);
++	wake_up(&info->wait_que);
+ }
+ 
+ /* charger_manager ops  */
+@@ -2190,7 +2215,10 @@
+ 		charger_manager_notifier(pinfo, CHARGER_NOTIFY_START_CHARGING);
+ 
+ 	chr_err("wake_up_charger\n");
+-	_wake_up_charger(pinfo);
++	/* Genuine charger IRQ (cable in/out, charge state change): wake the
++	 * routine thread immediately, bypassing the notifier throttle.
++	 */
++	_wake_up_charger_force(pinfo);
+ }
+ 
+ static void check_batt_authentic(void)
+@@ -2837,17 +2865,16 @@
+ 			is_charger_on = mtk_is_charger_on(info);
+ 
+ 			if (info->charger_thread_polling == true) {
+-				/* Headless: when no cable is connected the
+-				 * 10s alarm poll only re-reads a static
+-				 * battery. Stretch it to 60s so the idle
+-				 * server stops waking the I2C/ADC batch every
+-				 * 10s; plug-in events still wake the thread
+-				 * immediately through the notifier path.
++				/* Headless: this is a server, not a phone. The
++				 * 10s alarm poll re-reads a static battery and
++				 * fires a full I2C/ADC batch on i2c-0 every cycle
++				 * (~190 IRQ/s). Stretch the poll to 60s whether or
++				 * not a cable is connected; plug-in/unplug events
++				 * still wake the thread immediately through the
++				 * notifier path, so charging state changes are not
++				 * delayed beyond the next 60s tick.
+ 				 */
+-				if (mt_get_charger_type() == CHARGER_UNKNOWN)
+-					info->polling_interval = 60;
+-				else
+-					info->polling_interval = CHARGING_INTERVAL;
++				info->polling_interval = 60;
+ 				mtk_charger_start_timer(info);
+ 			}
+ 
