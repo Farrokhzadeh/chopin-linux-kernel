@@ -1,15 +1,63 @@
 --- a/drivers/power/supply/mediatek/charger_ares/mtk_charger.c
 +++ b/drivers/power/supply/mediatek/charger_ares/mtk_charger.c
-@@ -2780,7 +2780,7 @@
-  * once per CHARGER_THROTTLE_MS; extra wakes just set the timeout flag and are
-  * handled cheaply on the next real poll.
-  */
--#define CHARGER_THROTTLE_MS 1000
-+#define CHARGER_THROTTLE_MS 5000
+@@ -220,6 +220,12 @@
+ }
+ #endif
  
++/* Headless: throttle charger wakes/reads. The charger thread is woken tens of
++ * times per second by power-supply notifiers and PD/TCPC events. Cap both the
++ * wake and the heavy I2C/ADC read batch to at most once per CHARGER_THROTTLE_MS.
++ */
++#define CHARGER_THROTTLE_MS 5000
++
+ void _wake_up_charger(struct charger_manager *info)
+ {
+ 	unsigned long flags;
+@@ -227,12 +233,25 @@
+ 	if (info == NULL)
+ 		return;
+ 
++	/* Headless: many notifiers (power-supply, PD/TCPC, alarm timer) call
++	 * this tens of times per second. Each wake costs a context switch and
++	 * keeps the SoC/I2C/PMIC awake. If the thread was already woken within
++	 * the throttle window, just set the pending flag and skip the wake —
++	 * the already-scheduled poll will pick it up.
++	 */
++	if (time_after(jiffies, info->last_wake_jiffies +
++		      msecs_to_jiffies(CHARGER_THROTTLE_MS))) {
++		info->last_wake_jiffies = jiffies;
++		info->charger_thread_timeout = true;
++		wake_up(&info->wait_que);
++		return;
++	}
++
+ 	spin_lock_irqsave(&info->slock, flags);
+ 	if (!info->charger_wakelock.active)
+ 		__pm_stay_awake(&info->charger_wakelock);
+ 	spin_unlock_irqrestore(&info->slock, flags);
+ 	info->charger_thread_timeout = true;
+-	wake_up(&info->wait_que);
+ }
+ 
+ /* charger_manager ops  */
+@@ -2772,16 +2791,6 @@
+ #endif /* CONFIG_PM */
+ }
+ 
+-/* Headless: the charger thread is woken far more often than needed (tens of
+- * times per second by power-supply notifiers and PD/TCPC events). Each wake
+- * used to do a full battery I2C/ADC read batch (vbat, ibat, vbus, temp, soc,
+- * uisoc) plus a chr_err log line, which kept the SoC, I2C and PMIC awake and
+- * was the dominant idle-power waker. Throttle the heavy read batch to at most
+- * once per CHARGER_THROTTLE_MS; extra wakes just set the timeout flag and are
+- * handled cheaply on the next real poll.
+- */
+-#define CHARGER_THROTTLE_MS 1000
+-
  static int charger_routine_thread(void *arg)
  {
-@@ -2791,7 +2791,7 @@
+ 	struct charger_manager *info = arg;
+@@ -2791,7 +2800,7 @@
  	unsigned long last_poll_jiffies = 0;
  
  	while (1) {
@@ -18,3 +66,13 @@
  			(info->charger_thread_timeout == true));
  
  		info->charger_thread_timeout = false;
+--- a/drivers/power/supply/mediatek/charger_ares/mtk_charger_intf.h
++++ b/drivers/power/supply/mediatek/charger_ares/mtk_charger_intf.h
+@@ -525,6 +525,7 @@
+ 	bool charger_thread_timeout;
+ 	wait_queue_head_t  wait_que;
+ 	bool charger_thread_polling;
++	unsigned long last_wake_jiffies;
+ 
+ 	/* kpoc */
+ 	atomic_t enable_kpoc_shdn;
