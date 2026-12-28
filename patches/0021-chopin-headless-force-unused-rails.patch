@@ -17,3 +17,31 @@
  		    !rdev->constraints->always_on && !rdev->constraints->boot_on &&
  		    chopin_unused_supply(rdev->dev.of_node, rdev_get_id(rdev)) &&
  		    regulator_is_enabled_regmap(rdev) > 0)
+
+--- a/drivers/misc/mediatek/chopin_headless.c
++++ b/drivers/misc/mediatek/chopin_headless.c
+@@ -144,18 +144,16 @@
+ 	case MT6359_ID_VPA:
+ 		name = "vpa";
+ 		break;
+-	case MT6359_ID_VGPU11:
+-		/* APU/VPU core buck. APUSYS and MSDC consumers are gated or idle;
+-		 * the disable hook already requires zero use_count and open_count
+-		 * and no always-on or boot-on vote.
+-		 */
+-		if (!np || of_property_match_string(np, "regulator-name", "vgpu11"))
+-			return false;
+-		return chopin_k10a();
+ 	case MT6359_ID_VPU:
++		/* Vision processor buck. No SCP/SSHUB vote, safe to cut. */
+ 		if (!np || of_property_match_string(np, "regulator-name", "vpu"))
+ 			return false;
+ 		return chopin_k10a();
++	case MT6359_ID_VAUD18:
++		/* Audio 1.8V LDO, regulator-fixed. No SCP vote, safe to cut. */
++		if (!np || of_property_match_string(np, "regulator-name", "vaud18"))
++			return false;
++		return chopin_k10a();
+ 	case MT6359_ID_VRF12:
+ 		if (!release_vrf12)
+ 			return false;
