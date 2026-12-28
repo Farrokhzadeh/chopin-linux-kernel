@@ -1,0 +1,20 @@
+--- a/drivers/power/supply/mediatek/charger_ares/mtk_charger.c
++++ b/drivers/power/supply/mediatek/charger_ares/mtk_charger.c
+@@ -2780,7 +2780,7 @@
+  * once per CHARGER_THROTTLE_MS; extra wakes just set the timeout flag and are
+  * handled cheaply on the next real poll.
+  */
+-#define CHARGER_THROTTLE_MS 1000
++#define CHARGER_THROTTLE_MS 5000
+ 
+ static int charger_routine_thread(void *arg)
+ {
+@@ -2791,7 +2791,7 @@
+ 	unsigned long last_poll_jiffies = 0;
+ 
+ 	while (1) {
+-		wait_event(info->wait_que,
++		wait_event_interruptible(info->wait_que,
+ 			(info->charger_thread_timeout == true));
+ 
+ 		info->charger_thread_timeout = false;
