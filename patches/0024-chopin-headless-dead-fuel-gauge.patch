@@ -1,31 +1,21 @@
 --- a/drivers/power/supply/mediatek/battery_ares/bq27z561_fg.c
 +++ b/drivers/power/supply/mediatek/battery_ares/bq27z561_fg.c
-@@ -2884,6 +2884,28 @@
- 	mutex_init(&bq->data_lock);
- 	device_init_wakeup(bq->dev, 1);
+@@ -2831,6 +2831,18 @@
+ 		return -ENODEV;
+ 	}
  
-+	/* Headless: this board's bq27z561 fuel gauge is flaky. It ACKs I2C but
-+	 * its coulomb counter freezes at the boot value (charge_counter stuck,
-+	 * current_now reads 0), and the periodic monitor_work keeps hammering the
-+	 * i2c-0 bus with reads that never change -> residual ~25 IRQ/s storm on
-+	 * the shared i2c-0 controller. Detect the frozen gauge by sampling the
-+	 * Current-Now register twice ~300ms apart; if it never moves AND the
-+	 * gauge reports zero current, drop it entirely. The bq2597x charger side
-+	 * still provides charge/current/voltage, so no battery info is lost.
++	/* Headless: force-drop the bq27z561 fuel gauge on i2c-0. This board's
++	 * gauge is flaky (freezes at cold boot, then the i2c-0 controller keeps
++	 * asserting its level IRQ ~100/s because the gauge's monitor_work polls
++	 * it forever). The gauge adds nothing over the bq2597x charger side,
++	 * which still reports charge/current/voltage. Dropping it silences the
++	 * i2c-0 storm and removes the cold-boot freeze entirely.
 +	 */
-+	{
-+		u16 cur1 = 0, cur2 = 0;
-+		int rc1, rc2;
-+
-+		rc1 = fg_read_word(bq, bq->regs[BQ_FG_REG_CN], &cur1);
-+		msleep(300);
-+		rc2 = fg_read_word(bq, bq->regs[BQ_FG_REG_CN], &cur2);
-+		if (rc1 == 0 && rc2 == 0 && cur1 == cur2 && cur1 == 0) {
-+			pr_err("bq27z561 gauge frozen (Current-Now stuck at 0), disabling\n");
-+			return -ENODEV;
-+		}
++	if (id->driver_data == BQ27Z561_I2C0) {
++		pr_err("bq27z561 gauge force-dropped (headless: i2c-0 storm)\n");
++		return -ENODEV;
 +	}
 +
- 	bq->chg1_dev = get_charger_by_name("primary_chg");
+ 	bq = devm_kzalloc(&client->dev, sizeof(*bq), GFP_DMA);
  
- 	fg_psy_register(bq);
+ 	if (!bq)
